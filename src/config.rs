@@ -165,6 +165,11 @@ impl Config {
         if self.machine == here {
             return false;
         }
+        // First start of a version that records it: keep the id (the other computer knows it).
+        if self.machine.is_empty() {
+            self.machine = here;
+            return true;
+        }
         let old = std::mem::replace(&mut self.id, new_id());
         self.machine = here;
         // An arrangement made here keeps pointing at this computer.
@@ -279,10 +284,15 @@ mod tests {
         assert_eq!(c.layout.as_ref().unwrap().owner, c.id, "its own arrangement follows the new id");
 
         // An arrangement the other computer made keeps its owner.
-        let mut c = Config { id: "abc".into(), machine: String::new(), ..Default::default() };
+        let mut c = Config { id: "abc".into(), machine: "mac-a".into(), ..Default::default() };
         c.layout = Some(Layout { side: Side::Left, offset: 0.0, length: 1.0, owner: "peer".into(), owner_screens: vec![] });
-        assert!(c.adopt_machine("mac-a".into()));
+        assert!(c.adopt_machine("mac-b".into()));
         assert_eq!(c.layout.unwrap().owner, "peer");
+
+        // Upgrading from a version that didn't record the computer keeps the id.
+        let mut c = Config { id: "abc".into(), machine: String::new(), ..Default::default() };
+        assert!(c.adopt_machine("mac-a".into()));
+        assert_eq!((c.id.as_str(), c.machine.as_str()), ("abc", "mac-a"));
     }
 
     #[cfg(target_os = "macos")]

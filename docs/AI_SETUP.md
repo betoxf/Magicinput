@@ -177,8 +177,8 @@ If the person tells you where the other screen is, you can pin it without the pa
 | `nearby` shows `same_code: false` | The codes differ: pair again (step 4) using the other computer's code. |
 | Connected, but the pointer doesn't cross | In Auto mode push **firmly**. With a pinned arrangement the pointer only crosses where the screens touch in Displays. |
 | Can't click into some Windows apps | Apps running as administrator need MagicInput to have admin rights too; the installer sets that up. Reinstall with the admin prompt accepted. |
-| Two Macs: the pointer jumps to the other Mac through Universal Control too, or fights at the edge | On both Macs, turn off **Push through the edge of a display to connect to a nearby Mac or iPad** (System Settings → Displays → Advanced). |
-| Two Macs never see each other, and the log on one says it ignores the other as itself | The settings were copied from one Mac to the other (Migration Assistant or a backup). Update MagicInput on both: since 0.7 each Mac gets its own id on start. |
+| Two Macs: the pointer jumps to the other Mac through Universal Control too, or fights at the edge | On both Macs, turn off Universal Control: System Settings → Displays → Advanced → **Allow your pointer and keyboard to move between any nearby Mac or iPad**. |
+| Two Macs on the same network, but `nearby` is empty on both | The settings may have been copied from one Mac to the other (Migration Assistant or a backup), so both have the same `id` and each ignores the other as itself. On one Mac, delete the `id` and `machine` lines from the config file (`magicinput config` shows where), then run `install` again. Settings copied after this version get a new id by themselves. |
 | Pointer stutters over Wi-Fi | See the Tips section of the README (5 GHz channel 149). |
 
 The service log is `~/Library/Application Support/magicinput/magicinput.log` on the Mac and `%APPDATA%\magicinput\config\magicinput.log` on Windows.

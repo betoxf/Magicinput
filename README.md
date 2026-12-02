@@ -197,7 +197,7 @@ No internet, no account, no cloud. The two computers talk only on your local net
 
 ### Can I use it between two Macs?
 
-Yes. If Universal Control keeps failing to connect your Macs, MagicInput is a dependable alternative: it doesn't need iCloud, the same Apple Account, Bluetooth or Handoff, only the same local network. Install it on both Macs and pair them the same way. Ctrl and ⌘ aren't swapped between two Macs (they already share the same shortcuts), and AirDrops stay on the Mac you sent them to. If Universal Control is also on, turn off **Push through the edge of a display to connect to a nearby Mac or iPad** (System Settings → Displays → Advanced) on both Macs so the two don't fight over the same edge.
+Yes. If Universal Control keeps failing to connect your Macs, MagicInput is a dependable alternative: it doesn't need iCloud, the same Apple Account, Bluetooth or Handoff, only the same local network. Install it on both Macs and pair them the same way. Ctrl and ⌘ aren't swapped between two Macs (they already share the same shortcuts), and AirDrops stay on the Mac you sent them to. Turn Universal Control off on both Macs (System Settings → Displays → Advanced → **Allow your pointer and keyboard to move between any nearby Mac or iPad**) so the two don't fight over the same edge; Sidecar keeps working.
 
 ### Does it work on Linux, or with more than two computers?
 

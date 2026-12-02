@@ -10,7 +10,7 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 ### Fixed
 
-- **Settings copied to another Mac** (Migration Assistant, a restored backup) no longer make the two Macs ignore each other as "itself": each Mac now gets its own id when MagicInput starts.
+- **Settings copied to another Mac** (Migration Assistant, a restored backup) no longer make the two Macs ignore each other as "itself": MagicInput now notices it's on a different Mac and gives it its own id.
 
 ## [0.6.2] - 2026-10-25
 
