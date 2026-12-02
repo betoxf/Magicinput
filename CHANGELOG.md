@@ -2,7 +2,7 @@
 
 All notable changes to MagicInput are documented here. The project follows [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-02
 
 ### Added
 

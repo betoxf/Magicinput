@@ -165,8 +165,11 @@ fn run(mut cfg: Config) {
     }
     logger.init();
 
+    let id = cfg.id.clone();
     if cfg.claim_machine() {
-        log::info!("Settings came from another computer: this one gets its own id");
+        if cfg.id != id {
+            log::info!("Settings came from another computer: this one gets its own id");
+        }
         cfg.save();
     }
     if cfg.code.is_empty() {
