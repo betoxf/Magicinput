@@ -1,6 +1,6 @@
 # MagicInput
 
-> MagicInput shares one keyboard and mouse between a Mac (macOS 13+) and a Windows PC (10/11) on the same local network. Push the pointer off the edge of one screen and it continues on the other, with keyboard and copied text following. Encrypted, paired with a short code, no account or cloud.
+> MagicInput shares one keyboard and mouse between a Mac (macOS 13+) and a Windows PC (10/11), or between two Macs, on the same local network. Push the pointer off the edge of one screen and it continues on the other, with keyboard and copied text following. Encrypted, paired with a short code, no account or cloud.
 
 To install it for someone, follow the runbook: it covers detecting the OS, installing, telling the first computer from the second with `magicinput status --json`, pairing, verifying and troubleshooting.
 

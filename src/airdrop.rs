@@ -17,6 +17,7 @@ use log::{info, warn};
 use crate::config::{AirDrop, Config};
 use crate::core::Core;
 use crate::net::Net;
+use crate::proto::Os;
 
 /// A new file that hasn't shown the AirDrop mark by then isn't an AirDrop.
 const MARK_WAIT: Duration = Duration::from_secs(60);
@@ -75,16 +76,8 @@ pub fn watch(core: &'static Core, net: Arc<Net>) {
         });
 
         for p in ready {
-            let force = match Config::read().map(|c| c.airdrop).unwrap_or_default() {
-                AirDrop::Never => continue,
-                AirDrop::Always => true,
-                AirDrop::Auto => match core.using_peer() {
-                    Some(false) => continue,
-                    Some(true) => true,
-                    // The other computer takes it if it was used more recently.
-                    None => false,
-                },
-            };
+            let setting = Config::read().map(|c| c.airdrop).unwrap_or_default();
+            let Some(force) = offer(setting, core.peer_os(), core.using_peer()) else { continue };
             let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
             match net.send_file(&p, force) {
                 Ok(true) => {
@@ -100,6 +93,25 @@ pub fn watch(core: &'static Core, net: Arc<Net>) {
     }
 }
 
+/// Whether to offer an AirDropped file to the other computer, and if so whether it must take it
+/// (`Some(true)`) or only if it was used more recently (`Some(false)`). `None`: it stays here.
+///
+/// In `Auto`, files move on only to a PC: a Mac can receive AirDrop itself, so a file sent to
+/// this Mac was meant for it.
+fn offer(setting: AirDrop, peer_os: Option<Os>, using_peer: Option<bool>) -> Option<bool> {
+    match setting {
+        AirDrop::Never => None,
+        AirDrop::Always => Some(true),
+        AirDrop::Auto if peer_os == Some(Os::Mac) => None,
+        AirDrop::Auto => match using_peer {
+            Some(false) => None,
+            Some(true) => Some(true),
+            // The other computer takes it if it was used more recently.
+            None => Some(false),
+        },
+    }
+}
+
 /// The file was saved by AirDrop (its quarantine mark names `sharingd`).
 fn airdropped(path: &Path) -> bool {
     unsafe extern "C" {
@@ -109,4 +121,19 @@ fn airdropped(path: &Path) -> bool {
     let mut buf = [0u8; 256];
     let n = unsafe { getxattr(p.as_ptr(), c"com.apple.quarantine".as_ptr(), buf.as_mut_ptr(), buf.len(), 0, 0) };
     n > 0 && String::from_utf8_lossy(&buf[..n as usize]).split(';').nth(2) == Some("sharingd")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_moves_airdrops_on_to_a_pc_but_not_to_another_mac() {
+        assert_eq!(offer(AirDrop::Auto, Some(Os::Windows), Some(true)), Some(true));
+        assert_eq!(offer(AirDrop::Auto, Some(Os::Windows), None), Some(false));
+        assert_eq!(offer(AirDrop::Auto, Some(Os::Windows), Some(false)), None);
+        assert_eq!(offer(AirDrop::Auto, Some(Os::Mac), Some(true)), None, "the other Mac takes AirDrops itself");
+        assert_eq!(offer(AirDrop::Always, Some(Os::Mac), None), Some(true));
+        assert_eq!(offer(AirDrop::Never, Some(Os::Windows), Some(true)), None);
+    }
 }
