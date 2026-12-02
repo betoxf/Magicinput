@@ -30,7 +30,7 @@ impl Layout {
 #[serde(rename_all = "lowercase")]
 pub enum AirDrop {
     /// To the computer you were working on: they move to the other computer's Downloads folder
-    /// when that's the one you used last.
+    /// when that's the one you used last. Only to a PC: between two Macs they stay put.
     #[default]
     Auto,
     /// Always to the other computer.
@@ -49,6 +49,10 @@ pub struct Config {
     pub name: String,
     /// Random id, unique per computer.
     pub id: String,
+    /// Fingerprint of the computer `id` was made on (Mac only). A config copied to another Mac
+    /// (Migration Assistant, a restored backup) gets a new id there, or the two would ignore
+    /// each other as "itself".
+    pub machine: String,
     /// Pairing code; both computers must have the same one.
     pub code: String,
     /// Where the other computer's screen is, relative to this one.
@@ -88,7 +92,9 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             name: hostname(),
-            id: random_string(12, b"abcdefghijklmnopqrstuvwxyz0123456789"),
+            id: new_id(),
+            // Filled in when the service starts (`claim_machine`).
+            machine: String::new(),
             code: String::new(),
             peer_side: None,
             peer_addr: None,
@@ -147,6 +153,27 @@ impl Config {
         }
     }
 
+    /// Give this computer its own id if the config was made on another computer (see `machine`).
+    /// Returns whether it changed; the caller saves.
+    pub fn claim_machine(&mut self) -> bool {
+        let Some(here) = machine_fingerprint() else { return false };
+        self.adopt_machine(here)
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn adopt_machine(&mut self, here: String) -> bool {
+        if self.machine == here {
+            return false;
+        }
+        let old = std::mem::replace(&mut self.id, new_id());
+        self.machine = here;
+        // An arrangement made here keeps pointing at this computer.
+        if let Some(l) = self.layout.as_mut().filter(|l| l.owner == old) {
+            l.owner = self.id.clone();
+        }
+        true
+    }
+
     /// 32-byte pre-shared key for the encrypted channel.
     pub fn psk(&self) -> [u8; 32] {
         Sha256::digest(format!("magicinput/v1/psk/{}", normalize_code(&self.code))).into()
@@ -174,6 +201,25 @@ pub fn normalize_code(code: &str) -> String {
             c => c,
         })
         .collect()
+}
+
+fn new_id() -> String {
+    random_string(12, b"abcdefghijklmnopqrstuvwxyz0123456789")
+}
+
+/// A short fingerprint of this Mac's hardware UUID (hashed, so the config never holds the UUID).
+#[cfg(target_os = "macos")]
+fn machine_fingerprint() -> Option<String> {
+    let out = std::process::Command::new("/usr/sbin/ioreg").args(["-rd1", "-c", "IOPlatformExpertDevice"]).output().ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let uuid = text.lines().find(|l| l.contains("\"IOPlatformUUID\""))?.split('"').nth(3)?.to_string();
+    let h = Sha256::digest(format!("magicinput/v1/machine/{uuid}"));
+    Some(h[..8].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn machine_fingerprint() -> Option<String> {
+    None
 }
 
 fn random_string(len: usize, alphabet: &[u8]) -> String {
@@ -218,6 +264,33 @@ mod tests {
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(back.layout, c.layout);
         assert_eq!(back.layout_time, 42);
+    }
+
+    #[test]
+    fn a_config_copied_to_another_computer_gets_a_new_id() {
+        let mut c = Config { id: "abc".into(), machine: "mac-a".into(), ..Default::default() };
+        c.layout = Some(Layout { side: Side::Right, offset: 0.0, length: 1.0, owner: "abc".into(), owner_screens: vec![] });
+        assert!(!c.adopt_machine("mac-a".into()), "same computer: nothing changes");
+        assert_eq!(c.id, "abc");
+
+        assert!(c.adopt_machine("mac-b".into()));
+        assert_ne!(c.id, "abc");
+        assert_eq!(c.machine, "mac-b");
+        assert_eq!(c.layout.as_ref().unwrap().owner, c.id, "its own arrangement follows the new id");
+
+        // An arrangement the other computer made keeps its owner.
+        let mut c = Config { id: "abc".into(), machine: String::new(), ..Default::default() };
+        c.layout = Some(Layout { side: Side::Left, offset: 0.0, length: 1.0, owner: "peer".into(), owner_screens: vec![] });
+        assert!(c.adopt_machine("mac-a".into()));
+        assert_eq!(c.layout.unwrap().owner, "peer");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn this_mac_has_a_steady_fingerprint() {
+        let f = machine_fingerprint().expect("hardware UUID");
+        assert_eq!(f.len(), 16);
+        assert_eq!(machine_fingerprint().as_deref(), Some(f.as_str()));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Setting up MagicInput: a runbook for AI assistants
 
-You are helping someone share one keyboard and mouse between their **Mac** and their **Windows PC** with MagicInput. Follow these steps on the computer you are running on. Every step has a command you can run and a way to check it worked. Keep your messages to the person short and concrete.
+You are helping someone share one keyboard and mouse between their **Mac** and their **Windows PC** (or between two **Macs**) with MagicInput. Follow these steps on the computer you are running on. Every step has a command you can run and a way to check it worked. Keep your messages to the person short and concrete.
 
 **What only the person can do** (ask them, then wait and re-check):
 
@@ -177,6 +177,8 @@ If the person tells you where the other screen is, you can pin it without the pa
 | `nearby` shows `same_code: false` | The codes differ: pair again (step 4) using the other computer's code. |
 | Connected, but the pointer doesn't cross | In Auto mode push **firmly**. With a pinned arrangement the pointer only crosses where the screens touch in Displays. |
 | Can't click into some Windows apps | Apps running as administrator need MagicInput to have admin rights too; the installer sets that up. Reinstall with the admin prompt accepted. |
+| Two Macs: the pointer jumps to the other Mac through Universal Control too, or fights at the edge | On both Macs, turn off **Push through the edge of a display to connect to a nearby Mac or iPad** (System Settings → Displays → Advanced). |
+| Two Macs never see each other, and the log on one says it ignores the other as itself | The settings were copied from one Mac to the other (Migration Assistant or a backup). Update MagicInput on both: since 0.7 each Mac gets its own id on start. |
 | Pointer stutters over Wi-Fi | See the Tips section of the README (5 GHz channel 149). |
 
 The service log is `~/Library/Application Support/magicinput/magicinput.log` on the Mac and `%APPDATA%\magicinput\config\magicinput.log` on Windows.

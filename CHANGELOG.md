@@ -2,6 +2,16 @@
 
 All notable changes to MagicInput are documented here. The project follows [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- **Two Macs.** MagicInput now links two Macs as well as a Mac and a PC, for when Universal Control won't connect them. Install it on both and pair them the usual way. Between two Macs Ctrl and ⌘ aren't swapped and the "⌘ as Ctrl" tile is hidden, AirDrops stay on the Mac they were sent to (unless `airdrop = "always"`), and `magicinput status` says how to keep Universal Control off the same edge.
+
+### Fixed
+
+- **Settings copied to another Mac** (Migration Assistant, a restored backup) no longer make the two Macs ignore each other as "itself": each Mac now gets its own id when MagicInput starts.
+
 ## [0.6.2] - 2026-10-25
 
 ### Changed
