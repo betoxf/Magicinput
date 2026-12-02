@@ -42,13 +42,13 @@ After the handshake both sides exchange `Hello` (name, OS, protocol version, scr
 | `Focus` | The sender was clicked with its own mouse: send your keys here (keyboard follows the click). |
 | `Layout` | The arrangement changed; the newest one wins. |
 | `Ping` | Keep-alive every second when idle; a silent link is dropped after 5 s. |
-| `Offer`, `Answer`, `Data`, `Received` | A file AirDropped to the Mac, on a connection of its own (opened with `Offer` instead of a hello, so a big file never holds up the pointer). The PC takes it if the Mac's user is working on the PC, or if the PC was used more recently; the Mac removes its copy after `Received`. |
+| `Offer`, `Answer`, `Data`, `Received` | A file AirDropped to the Mac, on a connection of its own (opened with `Offer` instead of a hello, so a big file never holds up the pointer). The PC takes it if the Mac's user is working on the PC, or if the PC was used more recently; the Mac removes its copy after `Received`. Between two Macs files are only offered with `airdrop = "always"`, since each Mac receives AirDrop itself. |
 
 Bursts of movement are merged before sending. On the receiving side, movement that arrives later than usual (Wi-Fi often holds packets) is queued, together with anything behind it, and replayed at double speed, so the pointer glides instead of jumping and clicks still land in the right place.
 
 ## Discovery and security
 
-- Each computer advertises `_magicinput._tcp` over mDNS with a random id and a short tag derived from the pairing code; it only dials peers with the same tag. Of two peers, the one with the smaller id dials.
+- Each computer advertises `_magicinput._tcp` over mDNS with a random id (on a Mac tied to a hashed hardware UUID, so settings copied to another Mac get a new id there) and a short tag derived from the pairing code; it only dials peers with the same tag. Of two peers, the one with the smaller id dials.
 - Connections use Noise `NNpsk0_25519_ChaChaPoly_BLAKE2s` over TCP (port 24842, `TCP_NODELAY`; on macOS marked as interactive traffic for Wi-Fi). The pre-shared key is SHA-256 of the normalized pairing code. See [SECURITY.md](../SECURITY.md) for the limits of a short code.
 - Only addresses in the subnet of one of the computer's own network interfaces are accepted or dialed; CGNAT/Tailscale ranges are excluded.
 

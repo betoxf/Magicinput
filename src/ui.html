@@ -116,10 +116,11 @@
   .scr:hover .bubble, .peer:hover .bubble { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
   .dragging .bubble { opacity: 0 !important; }
 
-  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .tiles { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; }
   .tile { border: 0; border-radius: 14px; padding: 11px 6px 9px; background: var(--card); color: var(--text); font: inherit;
     display: flex; flex-direction: column; align-items: center; gap: 6px; box-shadow: inset 0 0 0 .5px var(--edge), inset 0 1px 0 var(--hi);
     transition: background .15s, color .15s, transform .1s, box-shadow .15s; }
+  .tile[hidden] { display: none; }
   .tile:hover { background: var(--card-hover); }
   .tile:active { transform: scale(.96); }
   .tile svg { width: 19px; height: 19px; }
@@ -459,6 +460,8 @@
       if (document.activeElement !== $(id)) { $(id).value = s[id]; $(id + '_v').textContent = (+s[id]).toFixed(2) + '×'; paint($(id)); }
     }
     $('swapLabel').textContent = mac ? '⌘ as Ctrl' : 'Ctrl as ⌘';
+    // Two Macs (or two PCs) share the same shortcuts: there's nothing to swap.
+    $('swap').hidden = !!s.peer_os && s.peer_os === (mac ? 'Mac' : 'Windows');
     $('trayLabel').textContent = mac ? 'Menu bar' : 'Tray icon';
     for (const id of ['clipboard', 'swap', 'tray']) $(id).classList.toggle('on', !!s[id]);
     $('code').textContent = s.code;

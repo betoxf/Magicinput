@@ -167,6 +167,12 @@ impl Core {
         }
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the AirDrop relay
+    /// The kind of computer on the other end, while connected.
+    pub fn peer_os(&self) -> Option<Os> {
+        self.st.lock().unwrap().peer.as_ref().map(|p| p.os)
+    }
+
     fn send(&self, m: Msg) {
         let _ = self.out.send(m);
     }
@@ -503,12 +509,7 @@ impl Core {
                 platform::inject_wheel(dx * s, dy * s);
             }
             Msg::Key { hid, down } if mode == CONTROLLED || (mode == LOCAL && st.keyboard_claimed) => {
-                let hid = match &st.peer {
-                    Some(p) if self.cfg.read().unwrap().swap_ctrl_cmd && p.os != Os::current() => {
-                        keymap::swap_ctrl_gui(hid)
-                    }
-                    _ => hid,
-                };
+                let hid = key_here(hid, self.cfg.read().unwrap().swap_ctrl_cmd, st.peer.as_ref().map(|p| p.os));
                 if down {
                     st.injected_keys.insert(hid);
                 } else if !st.injected_keys.remove(&hid) {
@@ -771,6 +772,16 @@ fn save_layout(layout: Option<crate::config::Layout>, time: u64) {
     c.save();
 }
 
+/// A key from the other computer, as this one types it: Ctrl and Cmd/Win swap between a Mac and
+/// a PC (if turned on), so each side's shortcuts do the native thing. Two Macs (or two PCs)
+/// already share the same shortcuts, so their keys pass through unchanged.
+fn key_here(hid: u16, swap_ctrl_cmd: bool, peer_os: Option<Os>) -> u16 {
+    match peer_os {
+        Some(os) if swap_ctrl_cmd && os != Os::current() => keymap::swap_ctrl_gui(hid),
+        _ => hid,
+    }
+}
+
 /// This computer's own mouse moved on purpose (`TAKE_OVER_MOTION` within half a second), not
 /// just a twitch.
 fn deliberate_motion(st: &mut State, dx: f64, dy: f64) -> bool {
@@ -791,6 +802,24 @@ mod tests {
         let core = Core::new(Config { has_keyboard, ..Config::default() }, tx);
         core.on_connect(Peer { name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 });
         (core, rx)
+    }
+
+    #[test]
+    fn keys_swap_ctrl_and_cmd_only_between_a_mac_and_a_pc() {
+        let cmd = 0xE3; // left Cmd / Win (HID)
+        let other = if Os::current() == Os::Mac { Os::Windows } else { Os::Mac };
+        assert_ne!(key_here(cmd, true, Some(other)), cmd);
+        assert_eq!(key_here(cmd, false, Some(other)), cmd, "swap turned off");
+        assert_eq!(key_here(cmd, true, Some(Os::current())), cmd, "same kind of computer on both ends");
+    }
+
+    #[test]
+    fn the_peer_os_is_known_while_connected() {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let core = Core::new(Config::default(), tx);
+        assert_eq!(core.peer_os(), None);
+        core.on_connect(Peer { name: "Studio".into(), os: Os::Mac, side_hint: None, screens: vec![], layout: None, layout_time: 0 });
+        assert_eq!(core.peer_os(), Some(Os::Mac));
     }
 
     #[test]

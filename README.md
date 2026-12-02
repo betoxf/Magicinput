@@ -78,7 +78,7 @@ MagicInput is free for personal use, with every feature. Using it for a business
 
 ### Requirements
 
-- A Mac with macOS 13 Ventura or newer, and a PC with Windows 10 or 11 (64-bit)
+- A Mac with macOS 13 Ventura or newer, and a PC with Windows 10 or 11 (64-bit). Two Macs work too ([see below](#can-i-use-it-between-two-macs)).
 - Both on the same local network (Wi-Fi or Ethernet)
 
 ## Quick start
@@ -92,7 +92,7 @@ MagicInput is free for personal use, with every feature. Using it for a business
 
 **The keyboard follows your last click** when the clicked computer has no keyboard of its own. Click with the PC's own mouse (say, into a text field) and your Mac keyboard types there; click on the Mac again and it types on the Mac. It works the same the other way round. Moving a computer's own mouse deliberately also brings its keyboard back. Once a computer's own keyboard has been used, clicking it keeps each keyboard on its own computer: they only move together with the pointer when it crosses the edge. Turn it off entirely with `keyboard_follows_click = false` in the config file (`magicinput config` shows where it is).
 
-**AirDrop to your PC.** Windows can't receive AirDrop, so the Mac passes it on: AirDrop a photo or file from your iPhone to the Mac while you're working on the PC, and it moves to the PC's Downloads folder and shows in Explorer. If you were working on the Mac, it stays there. Set `airdrop = "always"` or `"never"` in the Mac's config file to change that.
+**AirDrop to your PC.** Windows can't receive AirDrop, so the Mac passes it on: AirDrop a photo or file from your iPhone to the Mac while you're working on the PC, and it moves to the PC's Downloads folder and shows in Explorer. If you were working on the Mac, it stays there. Set `airdrop = "always"` or `"never"` in the Mac's config file to change that. Between two Macs, AirDrops stay on the Mac you sent them to unless you set `airdrop = "always"`.
 
 <p align="center">
   <img src="images/airdrop-to-pc.png" alt="A photo flying from an iPhone through a Mac into the Downloads folder on a Windows PC" width="720">
@@ -167,7 +167,7 @@ See [Architecture](docs/ARCHITECTURE.md) for the details.
 | Deskflow, Input Leap | Yes, plus Linux | Free, open source | Choose a server and clients, name the screens |
 | ShareMouse | Yes | Free with limits, paid for more | Install on each computer |
 
-MagicInput is made for one Mac and one Windows PC. There's no server to configure and no screen names: it finds the other computer by itself, and you arrange the screens the way System Settings does, iPad included. It also brings Mac habits to the PC (⌘C copies there too) and passes AirDrops on to the PC. If you need Linux or more than two computers, Deskflow and Synergy are great choices.
+MagicInput is made for one Mac and one Windows PC. There's no server to configure and no screen names: it finds the other computer by itself, and you arrange the screens the way System Settings does, iPad included. It also brings Mac habits to the PC (⌘C copies there too) and passes AirDrops on to the PC. It links two Macs too, when Universal Control won't. If you need Linux or more than two computers, Deskflow and Synergy are great choices.
 
 ## FAQ
 
@@ -195,9 +195,13 @@ Yes. Copied text goes with the pointer to the other computer, and ⌘C / ⌘V wo
 
 It doesn't need the internet, an account or a cloud. The two computers talk only on your local network, encrypted end to end with your pairing code. Connections from outside your network are refused. If the internet is there, the settings panel asks GitHub whether a newer version is out (you can turn that off). See [Privacy and security](#privacy-and-security).
 
+### Can I use it between two Macs?
+
+Yes. If Universal Control keeps failing to connect your Macs, MagicInput is a dependable alternative: it doesn't need iCloud, the same Apple Account, Bluetooth or Handoff, only the same local network. Install it on both Macs and pair them the same way. Ctrl and ⌘ aren't swapped between two Macs (they already share the same shortcuts), and AirDrops stay on the Mac you sent them to. Turn Universal Control off on both Macs (System Settings → Displays → Advanced → **Allow your pointer and keyboard to move between any nearby Mac or iPad**) so the two don't fight over the same edge; Sidecar keeps working.
+
 ### Does it work on Linux, or with more than two computers?
 
-Not yet. MagicInput is for one Mac and one Windows PC (Windows 10 or 11, macOS 13 or newer).
+Not yet. MagicInput links two computers: a Mac and a Windows PC, or two Macs (Windows 10 or 11, macOS 13 or newer).
 
 ## Privacy and security
 

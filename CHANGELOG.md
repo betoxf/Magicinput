@@ -9,6 +9,16 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 - **Update notice.** When a newer version is out, the panel says so with a Download button, and the menu bar / tray menu shows "Update to …". The panel asks GitHub for the latest version number when it opens (and once a day while the icon is on); nothing about your computer is sent. Turn it off with `check_updates = false` in the config file. Microsoft Store installs don't check, since the Store updates them.
 - **Report a problem**, in the panel's footer and the icon's menu, opens a GitHub bug report with your MagicInput and system versions filled in.
 
+## [0.7.0] - 2026-12-02
+
+### Added
+
+- **Two Macs.** MagicInput now links two Macs as well as a Mac and a PC, for when Universal Control won't connect them. Install it on both and pair them the usual way. Between two Macs Ctrl and ⌘ aren't swapped and the "⌘ as Ctrl" tile is hidden, AirDrops stay on the Mac they were sent to (unless `airdrop = "always"`), and `magicinput status` says how to keep Universal Control off the same edge.
+
+### Fixed
+
+- **Settings copied to another Mac** (Migration Assistant, a restored backup) no longer make the two Macs ignore each other as "itself": MagicInput now notices it's on a different Mac and gives it its own id.
+
 ## [0.6.2] - 2026-10-25
 
 ### Changed
