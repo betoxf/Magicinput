@@ -6,7 +6,7 @@ cask "magicinput" do
 
   url "https://github.com/betoxf/Magicinput/releases/download/v#{version}/MagicInput-macOS.zip"
   name "MagicInput"
-  desc "Share one keyboard and mouse with a Windows PC or another Mac"
+  desc "Share one keyboard and mouse with another computer"
   homepage "https://github.com/betoxf/Magicinput"
 
   depends_on macos: :ventura
