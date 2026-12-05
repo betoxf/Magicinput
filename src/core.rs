@@ -427,28 +427,7 @@ impl Core {
         let mode = self.mode.load(Ordering::SeqCst);
         match msg {
             Msg::Enter { ratio, side: their_side } => {
-                if mode == REMOTE {
-                    // Both pushed at once; let theirs win and give ours back.
-                    self.come_home(&mut st, 0.5);
-                }
-                // Leaving their right edge means arriving at our left edge.
-                let side = their_side.opposite();
-                st.active_side = side;
-                let ds = self.displays(&mut st);
-                let p = geom::entry_point(&ds, side, ratio, 1.0);
-                platform::warp(p.0, p.1);
-                st.cur = p;
-                st.last_switch = Instant::now();
-                st.push = 0.0;
-                st.local_buttons.clear();
-                st.local_motion = 0.0;
-                if st.keys_to_peer {
-                    self.keyboard_home(&mut st);
-                }
-                st.keyboard_claimed = false;
-                self.mode.store(CONTROLLED, Ordering::SeqCst);
-                let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-                info!("← {name} is controlling this computer");
+                self.handle_enter(&mut st, mode, ratio, their_side, platform::displays_asleep());
             }
             Msg::Leave { ratio } => match mode {
                 REMOTE => {
@@ -469,8 +448,10 @@ impl Core {
                 let ds = self.displays(&mut st);
                 let cur = st.cur;
                 let p = (cur.0 + dx, cur.1 + dy);
-                // Leave only where the screens touch in the arrangement.
-                let touches = st.placement.is_none_or(|pl| pl.side != side || pl.contains(geom::along(cur.0, cur.1, side)));
+                // Leave only where the screens touch in the arrangement (always allow leaving if no
+                // display geometry is available, so the cursor cannot get trapped).
+                let touches = ds.is_empty()
+                    || st.placement.is_none_or(|pl| pl.side != side || pl.contains(geom::along(cur.0, cur.1, side)));
                 let step = match geom::step(&ds, cur, p, side) {
                     None if !touches => Some(geom::clamp_near(&ds, cur, p)),
                     s => s,
@@ -735,11 +716,48 @@ impl Core {
     }
 
     fn displays(&self, st: &mut State) -> Vec<Rect> {
-        if st.displays.is_empty() || st.displays_at.elapsed() > Duration::from_secs(2) {
-            st.displays = platform::displays();
+        if st.displays_at.elapsed() > Duration::from_secs(2) {
+            let fresh = platform::displays();
+            // Keep the last known geometry if all displays temporarily vanish (e.g. display sleep).
+            if !fresh.is_empty() {
+                st.displays = fresh;
+            }
             st.displays_at = Instant::now();
         }
         st.displays.clone()
+    }
+
+    fn handle_enter(&self, st: &mut State, mode: u8, ratio: f64, their_side: Side, displays_asleep: bool) {
+        if mode == REMOTE {
+            // Both pushed at once; let theirs win and give ours back.
+            self.come_home(st, 0.5);
+        }
+        if st.keys_to_peer {
+            self.keyboard_home(st);
+        }
+        st.local_buttons.clear();
+        st.local_motion = 0.0;
+        st.keyboard_claimed = false;
+        if displays_asleep {
+            self.release_injected(st);
+            self.mode.store(LOCAL, Ordering::SeqCst);
+            st.last_switch = Instant::now();
+            self.send(Msg::Leave { ratio });
+            info!("Ignoring enter while displays are asleep");
+            return;
+        }
+        // Leaving their right edge means arriving at our left edge.
+        let side = their_side.opposite();
+        st.active_side = side;
+        let ds = self.displays(st);
+        let p = geom::entry_point(&ds, side, ratio, 1.0);
+        platform::warp(p.0, p.1);
+        st.cur = p;
+        st.last_switch = Instant::now();
+        st.push = 0.0;
+        self.mode.store(CONTROLLED, Ordering::SeqCst);
+        let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+        info!("← {name} is controlling this computer");
     }
 
     /// Send our clipboard text to the other computer if it changed. Runs off the input thread
@@ -831,5 +849,35 @@ mod tests {
         let (core, rx) = connected(true);
         core.on_local_input(LocalEvent::Button { button: Button::Left, down: true });
         assert!(rx.try_recv().is_err(), "each keyboard stays on its own computer");
+    }
+
+    #[test]
+    fn controlled_can_leave_with_empty_displays_and_offset_placement() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let core = Core::new(Config { clipboard: false, ..Config::default() }, tx);
+        core.on_connect(Peer { name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 });
+        {
+            let mut st = core.st.lock().unwrap();
+            st.displays.clear();
+            st.displays_at = Instant::now();
+            st.placement = Some(geom::Placement { side: Side::Left, offset: 200.0, length: 800.0 });
+            st.active_side = Side::Left;
+            st.cur = (0.0, 0.0);
+        }
+        core.mode.store(CONTROLLED, Ordering::SeqCst);
+        core.apply(Msg::Move { dx: -5.0, dy: 0.0, t: 0 });
+        assert_eq!(core.mode.load(Ordering::SeqCst), LOCAL);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Leave { .. })));
+    }
+
+    #[test]
+    fn rejects_enter_and_bounces_back_when_displays_asleep() {
+        let (core, rx) = connected(true);
+        {
+            let mut st = core.st.lock().unwrap();
+            core.handle_enter(&mut st, LOCAL, 0.35, Side::Right, true);
+        }
+        assert_eq!(core.mode.load(Ordering::SeqCst), LOCAL);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Leave { ratio }) if (ratio - 0.35).abs() < 1e-9));
     }
 }
