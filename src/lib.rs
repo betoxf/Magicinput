@@ -21,7 +21,7 @@ use clap::{Parser, Subcommand};
 use config::Config;
 use proto::Side;
 
-/// Use one keyboard and mouse across your Mac and PC: push the pointer off the edge of one
+/// Use one keyboard and mouse across your Mac and PC (or two Macs): push the pointer off the edge of one
 /// screen and it continues on the other.
 #[derive(Parser)]
 #[command(version)]
@@ -165,6 +165,13 @@ fn run(mut cfg: Config) {
     }
     logger.init();
 
+    let id = cfg.id.clone();
+    if cfg.claim_machine() {
+        if cfg.id != id {
+            log::info!("Settings came from another computer: this one gets its own id");
+        }
+        cfg.save();
+    }
     if cfg.code.is_empty() {
         cfg.code = config::new_code();
         cfg.save();

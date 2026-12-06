@@ -114,7 +114,11 @@ pub fn report(cfg: &mut Config, json: bool) {
     } else if service == "not_running" {
         format!("Start it again: {cmd} install")
     } else if let Some(peer) = &connected {
-        format!("All set: connected to {peer}. Move the pointer off the edge of the screen toward it (in Auto mode, push firmly past the left or right edge).")
+        let mut s = format!("All set: connected to {peer}. Move the pointer off the edge of the screen toward it (in Auto mode, push firmly past the left or right edge).");
+        if cfg!(target_os = "macos") && st.as_ref().and_then(|s| s.peer_os.as_deref()) == Some("Mac") {
+            s.push_str(" Two Macs: if Universal Control also grabs the pointer at that edge, turn off \"Allow your pointer and keyboard to move between any nearby Mac or iPad\" in System Settings → Displays → Advanced on both Macs.");
+        }
+        s
     } else if let Some(n) = nearby.iter().find(|n| !n.compatible) {
         format!("{} runs a different version of MagicInput, so they can't pair: update MagicInput on both computers.", n.name)
     } else if let Some(n) = nearby.first() {
