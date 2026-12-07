@@ -16,6 +16,7 @@ use log::{debug, info, warn};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use sha2::Sha256;
 use snow::TransportState;
+use ml_kem::{Decapsulate, Encapsulate, Kem, KeyExport, MlKem768};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 
 use crate::config::{Config, normalize_code};
@@ -29,7 +30,12 @@ const NOISE: &str = "Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s";
 const MAGIC: &[u8; 8] = b"MagicInp";
 /// Labels binding the pairing exchange and the key it yields to this protocol.
 const PAKE_ID: &str = "magicinput/pake";
-const PSK_INFO: &[u8] = b"magicinput/noise-psk";
+const PSK_INFO: &[u8] = b"magicinput/noise-psk/spake2+mlkem768";
+/// Sizes of the pairing message parts: a symmetric SPAKE2 message, and the ML-KEM-768
+/// encapsulation key (dialer) or ciphertext (listener) that follows it.
+const SPAKE2_LEN: usize = 33;
+const ENCAPSULATION_KEY_LEN: usize = 1184;
+const CIPHERTEXT_LEN: usize = 1088;
 /// At most this many incoming connections may be pairing at once.
 const MAX_PENDING: usize = 8;
 /// At most this many discovered computers are remembered (and dialed).
@@ -557,20 +563,38 @@ fn secure(stream: &mut TcpStream, code: &str, initiator: bool) -> Res<TransportS
         return Err(format!("the other computer runs protocol v{version}, this one v{PROTOCOL_VERSION}: update MagicInput on both computers").into());
     }
 
+    // The dialer's message carries a fresh ML-KEM-768 encapsulation key after its SPAKE2 part;
+    // the listener reads it first and answers with its SPAKE2 part plus the ML-KEM ciphertext.
     let id = format!("{PAKE_ID}/v{PROTOCOL_VERSION}");
-    let (pake, ours) = Spake2::<Ed25519Group>::start_symmetric(&Password::new(normalize_code(code).as_bytes()), &Identity::new(id.as_bytes()));
-    write_frame(stream, &ours)?;
-    let peer = read_frame(stream).map_err(|e| format!("the other computer stopped pairing ({e}); check both use the same code"))?;
-    let key = pake.finish(&peer).map_err(|e| format!("invalid pairing message: {e:?}"))?;
+    let (pake, spake) = Spake2::<Ed25519Group>::start_symmetric(&Password::new(normalize_code(code).as_bytes()), &Identity::new(id.as_bytes()));
+    let stopped = |e| format!("the other computer stopped pairing ({e}); check both use the same code");
+    let (ours, peer, kem_secret) = if initiator {
+        let (dk, ek) = MlKem768::generate_keypair();
+        let ours = [spake.as_slice(), ek.to_bytes().as_slice()].concat();
+        write_frame(stream, &ours)?;
+        let peer = read_frame(stream).map_err(stopped)?;
+        let ct = kem_part(&peer, CIPHERTEXT_LEN)?;
+        let ct = ml_kem::Ciphertext::<MlKem768>::try_from(ct).map_err(|_| "invalid pairing message")?;
+        let secret = dk.decapsulate(&ct);
+        (ours, peer, secret)
+    } else {
+        let peer = read_frame(stream).map_err(stopped)?;
+        let ek = kem_part(&peer, ENCAPSULATION_KEY_LEN)?;
+        let ek = ml_kem::Key::<ml_kem::EncapsulationKey768>::try_from(ek).map_err(|_| "invalid pairing message")?;
+        let ek = ml_kem::EncapsulationKey768::new(&ek).map_err(|_| "invalid pairing message")?;
+        let (ct, secret) = ek.encapsulate();
+        let ours = [spake.as_slice(), ct.as_slice()].concat();
+        write_frame(stream, &ours)?;
+        (ours, peer, secret)
+    };
+    let kem_len = if initiator { CIPHERTEXT_LEN } else { ENCAPSULATION_KEY_LEN };
+    let key = pake.finish(&peer[..peer.len() - kem_len]).map_err(|e| format!("invalid pairing message: {e:?}"))?;
 
     let (first, second) = if initiator { (&ours, &peer) } else { (&peer, &ours) };
     let mut transcript = intro;
     transcript.extend_from_slice(first);
     transcript.extend_from_slice(second);
-    let mut psk = [0u8; 32];
-    hkdf::Hkdf::<Sha256>::new(Some(&transcript), &key)
-        .expand(PSK_INFO, &mut psk)
-        .map_err(|_| "key derivation failed")?;
+    let psk = derive_psk(&transcript, &key, &kem_secret)?;
 
     let builder = snow::Builder::new(NOISE.parse()?).psk(0, &psk)?.prologue(&transcript)?;
     let mut buf = vec![0u8; MAX_FRAME];
@@ -587,6 +611,25 @@ fn secure(stream: &mut TcpStream, code: &str, initiator: bool) -> Res<TransportS
         write_frame(stream, &buf[..n])?;
     }
     Ok(hs.into_transport_mode()?)
+}
+
+/// The ML-KEM part at the end of a pairing message (`len` bytes after the SPAKE2 part).
+fn kem_part(msg: &[u8], len: usize) -> Res<&[u8]> {
+    if msg.len() != SPAKE2_LEN + len {
+        return Err("invalid pairing message".into());
+    }
+    Ok(&msg[SPAKE2_LEN..])
+}
+
+/// The Noise pre-shared key: HKDF-SHA256 over the SPAKE2 key and the ML-KEM shared secret,
+/// salted with the transcript. Recorded traffic stays secret unless both are broken: SPAKE2
+/// (with X25519 in Noise) falls to a quantum computer, ML-KEM is designed not to.
+fn derive_psk(transcript: &[u8], spake_key: &[u8], kem_secret: &[u8]) -> Res<[u8; 32]> {
+    let mut psk = [0u8; 32];
+    hkdf::Hkdf::<Sha256>::new(Some(transcript), &[spake_key, kem_secret].concat())
+        .expand(PSK_INFO, &mut psk)
+        .map_err(|_| "key derivation failed")?;
+    Ok(psk)
 }
 
 /// Log text for how long an address waits before its next pairing attempt.
@@ -922,6 +965,78 @@ mod tests {
         let (ra, rb, _a, _b) = pair("K7QP-3MZD", "K7QP-3MZE");
         assert!(rb.unwrap_err().to_string().contains("codes don't match"));
         assert!(ra.is_err());
+    }
+
+    /// Relay a pairing between two computers with the same code, flipping one bit of the
+    /// listener's ML-KEM ciphertext when `tamper` is set.
+    fn relay_pairing(tamper: bool) -> (Res<TransportState>, Res<TransportState>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let real = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(TIMEOUT)).unwrap();
+            let r = secure(&mut s, "K7QP-3MZD", false);
+            let _ = s.shutdown(std::net::Shutdown::Both);
+            r
+        });
+        let (mut d, t) = dial(|s| secure(s, "K7QP-3MZD", true));
+        let mut l = TcpStream::connect(addr).unwrap();
+        l.set_read_timeout(Some(TIMEOUT)).unwrap();
+        // Frames alternate: intros, pairing messages, Noise handshake.
+        for round in 0..3 {
+            let Ok(f) = read_frame(&mut d) else { break };
+            if write_frame(&mut l, &f).is_err() {
+                break;
+            }
+            let Ok(mut f) = read_frame(&mut l) else { break };
+            if tamper && round == 1 {
+                let n = f.len();
+                f[n - 1] ^= 1;
+            }
+            if write_frame(&mut d, &f).is_err() {
+                break;
+            }
+        }
+        let _ = d.shutdown(std::net::Shutdown::Both);
+        (t.join().unwrap().0, real.join().unwrap())
+    }
+
+    #[test]
+    fn relayed_pairing_works_untouched() {
+        let (ra, rb) = relay_pairing(false);
+        assert!(ra.is_ok() && rb.is_ok());
+    }
+
+    #[test]
+    fn tampered_key_exchange_fails_even_with_the_right_code() {
+        let (ra, rb) = relay_pairing(true);
+        assert!(ra.is_err());
+        assert!(rb.is_err());
+    }
+
+    #[test]
+    fn both_secrets_shape_the_key() {
+        let base = derive_psk(b"transcript", &[1; 32], &[2; 32]).unwrap();
+        assert_ne!(base, derive_psk(b"transcript", &[9; 32], &[2; 32]).unwrap(), "SPAKE2 key");
+        assert_ne!(base, derive_psk(b"transcript", &[1; 32], &[9; 32]).unwrap(), "ML-KEM secret");
+        assert_ne!(base, derive_psk(b"other", &[1; 32], &[2; 32]).unwrap(), "transcript");
+    }
+
+    #[test]
+    fn malformed_pairing_messages_are_errors() {
+        assert!(kem_part(&[0; 10], CIPHERTEXT_LEN).is_err());
+        assert!(kem_part(&vec![0; SPAKE2_LEN + ENCAPSULATION_KEY_LEN + 1], ENCAPSULATION_KEY_LEN).is_err());
+        assert!(kem_part(&vec![0; SPAKE2_LEN + CIPHERTEXT_LEN], CIPHERTEXT_LEN).is_ok());
+        // A listener sent garbage of the right size as an encapsulation key gives up cleanly.
+        let (mut b, t) = dial(|s| {
+            let mut intro = MAGIC.to_vec();
+            intro.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
+            write_frame(s, &intro).unwrap();
+            read_frame(s).unwrap();
+            write_frame(s, &vec![0xff; SPAKE2_LEN + ENCAPSULATION_KEY_LEN]).unwrap();
+        });
+        assert!(secure(&mut b, "K7QP-3MZD", false).is_err());
+        t.join().unwrap();
     }
 
     #[test]

@@ -6,6 +6,7 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 ### Changed
 
+- **Post-quantum encryption.** Each connection adds an ML-KEM-768 key exchange to the pairing exchange, so traffic recorded today can't be decrypted later with a quantum computer.
 - **Hardened device pairing; both computers need this version.** `magicinput status` can't tell whether a nearby computer uses the same code until it connects, so its `nearby` entries drop `same_code` and gain `compatible` (same protocol version).
 
 ### Compatibility
