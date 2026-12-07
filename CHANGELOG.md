@@ -9,6 +9,17 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 - **Update notice.** When a newer version is out, the panel says so with a Download button, and the menu bar / tray menu shows "Update to …". The panel asks GitHub for the latest version number when it opens (and once a day while the icon is on); nothing about your computer is sent. Turn it off with `check_updates = false` in the config file. Microsoft Store installs don't check, since the Store updates them.
 - **Report a problem**, in the panel's footer and the icon's menu, opens a GitHub bug report with your MagicInput and system versions filled in.
 
+## [0.8.0] - 2026-12-07
+
+### Changed
+
+- **Post-quantum encryption.** Each connection adds an ML-KEM-768 key exchange to the pairing exchange, so traffic recorded today can't be decrypted later with a quantum computer.
+- **Hardened device pairing; both computers need this version.** `magicinput status` can't tell whether a nearby computer uses the same code until it connects, so its `nearby` entries drop `same_code` and gain `compatible` (same protocol version).
+
+### Compatibility
+
+- Both computers need this version: it doesn't connect to 0.7.0 or older, and says to update MagicInput on both computers.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added
@@ -121,6 +132,8 @@ First public release (superseded by 0.1.1; its downloads were withdrawn).
 - Signed and notarized universal macOS app; Windows build with its own icon.
 
 
+[0.8.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.8.0
+[0.7.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.7.0
 [0.6.2]: https://github.com/betoxf/Magicinput/releases/tag/v0.6.2
 [0.6.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.6.1
 [0.6.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.6.0

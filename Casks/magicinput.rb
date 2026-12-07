@@ -1,12 +1,12 @@
 # frozen_string_literal: true
 
 cask "magicinput" do
-  version "0.6.2"
-  sha256 "69514d9433a96199d912d1045b2de0e644e50c869233f8f555ddab8af7d130b7"
+  version "0.8.0"
+  sha256 "180e19f1f3dfa30b7a0ef4ed23f3f2ad122be411952106dd20f9d52a2b475383"
 
   url "https://github.com/betoxf/Magicinput/releases/download/v#{version}/MagicInput-macOS.zip"
   name "MagicInput"
-  desc "Share one keyboard and mouse with a Windows PC"
+  desc "Share one keyboard and mouse with another computer"
   homepage "https://github.com/betoxf/Magicinput"
 
   depends_on macos: :ventura
