@@ -2,7 +2,7 @@
 
 All notable changes to MagicInput are documented here. The project follows [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-07
 
 ### Changed
 
@@ -125,6 +125,8 @@ First public release (superseded by 0.1.1; its downloads were withdrawn).
 - Signed and notarized universal macOS app; Windows build with its own icon.
 
 
+[0.8.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.8.0
+[0.7.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.7.0
 [0.6.2]: https://github.com/betoxf/Magicinput/releases/tag/v0.6.2
 [0.6.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.6.1
 [0.6.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.6.0
