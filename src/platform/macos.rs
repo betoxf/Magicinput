@@ -8,6 +8,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 
+use objc2::rc::autoreleasepool;
+
 use super::{MAGIC, core};
 use crate::core::LocalEvent;
 use crate::geom::Rect;
@@ -137,7 +139,7 @@ struct Inject {
 static INJECT: Mutex<Inject> = Mutex::new(Inject { mods: Vec::new(), buttons: Vec::new(), last_click: None, scroll_rem: (0.0, 0.0) });
 
 pub fn init() -> Result<(), String> {
-    unsafe {
+    autoreleasepool(|_| unsafe {
         let granted = || AXIsProcessTrusted() != 0 && CGPreflightListenEventAccess();
         if !granted() {
             CGRequestListenEventAccess();
@@ -164,7 +166,7 @@ pub fn init() -> Result<(), String> {
         let cid = _CGSDefaultConnection();
         CGSSetConnectionProperty(cid, cid, key, kCFBooleanTrue);
         CFRelease(key);
-    }
+    });
     Ok(())
 }
 
@@ -193,7 +195,7 @@ pub fn cleanup() {
 }
 
 extern "C" fn tap_callback(_proxy: Ref, ty: u32, ev: Ref, _refcon: Ref) -> Ref {
-    unsafe {
+    autoreleasepool(|_| unsafe {
         if ty == TAP_DISABLED_TIMEOUT || ty == TAP_DISABLED_USER {
             CGEventTapEnable(TAP.load(Ordering::SeqCst), true);
             return ev;
@@ -254,7 +256,7 @@ extern "C" fn tap_callback(_proxy: Ref, ty: u32, ev: Ref, _refcon: Ref) -> Ref {
             None => core.is_remote(), // gestures, media keys... stay out of the way while remote
         };
         if swallow { null_mut() } else { ev }
-    }
+    })
 }
 
 /// Device-dependent flag bit for each modifier (lets us tell left from right).
@@ -288,12 +290,15 @@ fn modifier_flags(mods: &[u16]) -> u64 {
 }
 
 fn cursor_pos() -> CGPoint {
-    unsafe {
+    autoreleasepool(|_| unsafe {
         let e = CGEventCreate(null_mut());
+        if e.is_null() {
+            return CGPoint { x: 0.0, y: 0.0 };
+        }
         let p = CGEventGetLocation(e);
         CFRelease(e);
         p
-    }
+    })
 }
 
 /// Pixels per logical point for pointer movement (macOS already works in points).
@@ -303,7 +308,7 @@ pub fn pointer_scale() -> f64 {
 
 /// Displays with their ids, and whether each is the main one (the one with the menu bar).
 pub fn display_list() -> Vec<(u32, Rect, bool)> {
-    unsafe {
+    autoreleasepool(|_| unsafe {
         let mut ids = [0u32; 16];
         let mut n = 0u32;
         CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut n);
@@ -314,7 +319,7 @@ pub fn display_list() -> Vec<(u32, Rect, bool)> {
                 (id, Rect { x: b.origin.x, y: b.origin.y, w: b.size.width, h: b.size.height }, CGDisplayIsMain(id) != 0)
             })
             .collect()
-    }
+    })
 }
 
 /// Move a display in the arrangement, like dragging it in System Settings → Displays.
@@ -337,7 +342,7 @@ pub fn move_display(id: u32, x: f64, y: f64) -> Result<(), String> {
 }
 
 pub fn displays() -> Vec<Rect> {
-    unsafe {
+    autoreleasepool(|_| unsafe {
         let mut ids = [0u32; 16];
         let mut n = 0u32;
         CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut n);
@@ -348,44 +353,49 @@ pub fn displays() -> Vec<Rect> {
                 Rect { x: b.origin.x, y: b.origin.y, w: b.size.width, h: b.size.height }
             })
             .collect()
-    }
+    })
 }
 
 pub fn warp(x: f64, y: f64) {
-    unsafe {
+    autoreleasepool(|_| unsafe {
         CGWarpMouseCursorPosition(CGPoint { x, y });
         CGAssociateMouseAndMouseCursorPosition(1);
-    }
+    });
     inject_move(x, y, 0.0, 0.0);
 }
 
 /// Freeze and hide our cursor while input goes to the other computer.
 pub fn grab_begin() {
-    unsafe {
+    autoreleasepool(|_| unsafe {
         CGAssociateMouseAndMouseCursorPosition(0);
         if !HIDDEN.swap(true, Ordering::SeqCst) {
             CGDisplayHideCursor(CGMainDisplayID());
         }
-    }
+    });
 }
 
 pub fn grab_end(x: f64, y: f64) {
-    unsafe {
+    autoreleasepool(|_| unsafe {
         CGWarpMouseCursorPosition(CGPoint { x, y });
         CGAssociateMouseAndMouseCursorPosition(1);
         if HIDDEN.swap(false, Ordering::SeqCst) {
             CGDisplayShowCursor(CGMainDisplayID());
         }
-    }
+    });
 }
 
 unsafe fn post(e: Ref, flags: u64) {
-    unsafe {
+    if e.is_null() {
+        return;
+    }
+    // CGEventPost autoreleases an internal CFData on every call; injection threads are plain
+    // Rust threads without a Cocoa runloop pool, so drain it here.
+    autoreleasepool(|_| unsafe {
         CGEventSetFlags(e, flags);
         CGEventSetIntegerValueField(e, F_USER_DATA, MAGIC);
         CGEventPost(HID_TAP, e);
         CFRelease(e);
-    }
+    });
 }
 
 pub fn inject_move(x: f64, y: f64, dx: f64, dy: f64) {
@@ -396,12 +406,16 @@ pub fn inject_move(x: f64, y: f64, dx: f64, dy: f64) {
         Some(_) => (OTHER_DRAGGED, 2),
         None => (MOUSE_MOVED, 0),
     };
-    unsafe {
+    let flags = modifier_flags(&st.mods);
+    autoreleasepool(|_| unsafe {
         let e = CGEventCreateMouseEvent(SOURCE.load(Ordering::SeqCst), ty, CGPoint { x, y }, button);
+        if e.is_null() {
+            return;
+        }
         CGEventSetIntegerValueField(e, F_DELTA_X, dx.round() as i64);
         CGEventSetIntegerValueField(e, F_DELTA_Y, dy.round() as i64);
-        post(e, modifier_flags(&st.mods));
-    }
+        post(e, flags);
+    });
 }
 
 pub fn inject_button(button: Button, down: bool, x: f64, y: f64) {
@@ -437,12 +451,16 @@ pub fn inject_button(button: Button, down: bool, x: f64, y: f64) {
     } else {
         st.buttons.retain(|b| *b != button);
     }
-    unsafe {
+    let flags = modifier_flags(&st.mods);
+    autoreleasepool(|_| unsafe {
         let e = CGEventCreateMouseEvent(SOURCE.load(Ordering::SeqCst), ty, p, num);
+        if e.is_null() {
+            return;
+        }
         CGEventSetIntegerValueField(e, F_BUTTON_NUMBER, num as i64);
         CGEventSetIntegerValueField(e, F_CLICK_STATE, clicks);
-        post(e, modifier_flags(&st.mods));
-    }
+        post(e, flags);
+    });
 }
 
 pub fn inject_wheel(dx: f64, dy: f64) {
@@ -455,10 +473,11 @@ pub fn inject_wheel(dx: f64, dy: f64) {
     if iy == 0.0 && ix == 0.0 {
         return;
     }
-    unsafe {
+    let flags = modifier_flags(&st.mods);
+    autoreleasepool(|_| unsafe {
         let e = CGEventCreateScrollWheelEvent2(SOURCE.load(Ordering::SeqCst), 0, 2, iy as i32, ix as i32, 0);
-        post(e, modifier_flags(&st.mods));
-    }
+        post(e, flags);
+    });
 }
 
 pub fn inject_key(hid: u16, down: bool) {
@@ -471,19 +490,23 @@ pub fn inject_key(hid: u16, down: bool) {
             st.mods.push(hid);
         }
     }
-    unsafe {
+    let flags = modifier_flags(&st.mods);
+    autoreleasepool(|_| unsafe {
         let e = CGEventCreateKeyboardEvent(SOURCE.load(Ordering::SeqCst), code, down);
+        if e.is_null() {
+            return;
+        }
         if is_mod {
             CGEventSetType(e, FLAGS_CHANGED);
         }
-        post(e, modifier_flags(&st.mods));
-    }
+        post(e, flags);
+    });
 }
 
 /// How long ago (ms) this computer's own keyboard, mouse or trackpad was last used.
 pub fn idle_ms() -> u64 {
     // HID system state, any input event type.
-    (unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) } * 1000.0) as u64
+    autoreleasepool(|_| (unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) } * 1000.0) as u64)
 }
 
 /// Show a file in Finder.
