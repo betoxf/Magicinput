@@ -14,6 +14,7 @@ mod service;
 mod status;
 pub mod ui;
 mod update;
+mod usage;
 
 use std::io::IsTerminal;
 
@@ -190,6 +191,12 @@ fn run(mut cfg: Config) {
         exit(&e);
     }
 
+    // Permission prompts can stay open while the panel pairs the computers. Start the
+    // handshake with the latest code, and cover any subsequent edits during startup.
+    let mut last = None;
+    if let Some(latest) = changed_config(&mut last, config_modified(), Config::read) {
+        cfg = latest;
+    }
     let core = platform::install_core(core::Core::new(cfg.clone()));
     std::thread::spawn(|| platform::core().replay_loop());
     let net = match net::start(cfg.clone(), core) {
@@ -202,7 +209,7 @@ fn run(mut cfg: Config) {
         let net = net.clone();
         std::thread::spawn(move || airdrop::watch(core, net));
     }
-    std::thread::spawn(move || watch_config(core, net));
+    std::thread::spawn(move || watch_config(core, net, last));
     std::thread::spawn(license_loop);
     if cfg.show_tray {
         ui::launch(true);
@@ -220,18 +227,42 @@ fn run(mut cfg: Config) {
     }
 }
 
+fn config_modified() -> Option<std::time::SystemTime> {
+    std::fs::metadata(Config::path()).and_then(|m| m.modified()).ok()
+}
+
+fn changed_config(
+    last: &mut Option<std::time::SystemTime>,
+    modified: Option<std::time::SystemTime>,
+    read: impl FnOnce() -> Option<Config>,
+) -> Option<Config> {
+    if modified.is_some() && modified == *last {
+        return None;
+    }
+    // A concurrent write may be incomplete. Only remember successful reads.
+    let cfg = read()?;
+    *last = modified;
+    Some(cfg)
+}
+
+#[test]
+fn pairing_during_permissions_and_network_startup_is_applied() {
+    let mut last = None;
+    let first = Some(std::time::UNIX_EPOCH);
+    let edited = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1));
+    let paired = Config { code: config::new_code(), ..Default::default() };
+    assert_eq!(changed_config(&mut last, first, || Some(paired.clone())).unwrap().code, paired.code);
+    assert!(changed_config(&mut last, first, || unreachable!()).is_none());
+    assert!(changed_config(&mut last, edited, || None).is_none());
+    let next = Config { code: config::new_code(), ..paired };
+    assert_eq!(changed_config(&mut last, edited, || Some(next.clone())).unwrap().code, next.code);
+}
+
 /// Apply changes the settings window saves to the config file, without restarting.
-fn watch_config(core: &'static core::Core, net: std::sync::Arc<net::Net>) {
-    let modified = || std::fs::metadata(Config::path()).and_then(|m| m.modified()).ok();
-    let mut last = modified();
+fn watch_config(core: &'static core::Core, net: std::sync::Arc<net::Net>, mut last: Option<std::time::SystemTime>) {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
-        let now = modified();
-        if now == last {
-            continue;
-        }
-        last = now;
-        if let Some(cfg) = Config::read() {
+        if let Some(cfg) = changed_config(&mut last, config_modified(), Config::read) {
             log::info!("Settings changed");
             core.reload(cfg.clone());
             net.reload(cfg);
@@ -242,17 +273,19 @@ fn watch_config(core: &'static core::Core, net: std::sync::Arc<net::Net>) {
 /// Renew monthly and yearly business license keys about once a day.
 fn license_loop() {
     loop {
-        if let Some(mut cfg) = Config::read() {
-            if license::due(&cfg) {
-                cfg.license_checked = license::now();
-                match license::refresh(&cfg) {
+        if let Some(cfg) = Config::read().filter(license::due) {
+            let renewal = license::refresh(&cfg);
+            // The user may have paired a computer or withdrawn consent during the request.
+            if let Some(mut current) = Config::read().filter(|c| c.license == cfg.license) {
+                current.license_checked = license::now();
+                match renewal {
                     Some(key) => {
                         log::info!("Business license renewed");
-                        cfg.license = key;
+                        current.license = key;
                     }
                     None => log::warn!("Couldn't renew the business license (it stays valid until it expires)"),
                 }
-                cfg.save();
+                current.save();
             }
         }
         std::thread::sleep(std::time::Duration::from_secs(3600));

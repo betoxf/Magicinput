@@ -1,8 +1,8 @@
 [package]
 name = "magicinput"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
-description = "Share one keyboard and mouse between a Mac and a Windows PC"
+description = "Share one keyboard and mouse between two Macs or a Mac and a Windows PC"
 license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/betoxf/Magicinput"
 keywords = ["kvm", "keyboard", "mouse", "macos", "windows"]
@@ -43,7 +43,7 @@ windows = { version = "0.62", features = ["ApplicationModel"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSBezierPath", "NSBitmapImageRep", "NSButton", "NSColor", "NSControl", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSResponder", "NSScreen", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWorkspace", "block2", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSColor", "NSControl", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSResponder", "NSScreen", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWorkspace", "block2", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSGeometry", "NSEnumerator", "NSURL", "NSDictionary", "NSData"] }
 
 [profile.release]

@@ -52,11 +52,13 @@ fn now() -> u64 {
 pub fn publish_loop(core: &crate::core::Core) {
     let mut last = Status::default();
     let mut written = 0u64;
+    let mut usage = crate::usage::Counter::default();
     loop {
         let mut s = core.status();
         s.updated = last.updated;
         let t = now();
-        if s != last || t - written >= 10 {
+        if s != last || t.saturating_sub(written) >= 10 {
+            usage.tick(t, s.peer.is_some());
             s.updated = t;
             if let Ok(text) = toml::to_string(&s) {
                 let _ = std::fs::write(path(), text);

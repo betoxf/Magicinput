@@ -64,8 +64,8 @@
     background: var(--sheet); box-shadow: 0 -6px 30px rgba(0,0,0,.18), inset 0 0 0 .5px var(--edge);
     -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6);
     transform: translateY(calc(100% + 16px)); transition: transform .28s cubic-bezier(.2,.9,.3,1); }
-  .panel.pairing .scrim, .panel.licensing .scrim, .panel.updates .scrim { opacity: 1; pointer-events: auto; }
-  .panel.pairing #sheet, .panel.licensing #psheet, .panel.updates #usheet { transform: none; }
+  .panel.pairing .scrim, .panel.licensing .scrim, .panel.updates .scrim, .panel.privacy .scrim { opacity: 1; pointer-events: auto; }
+  .panel.pairing #sheet, .panel.licensing #psheet, .panel.updates #usheet, .panel.privacy #privacySheet { transform: none; }
   .pdesc { color: var(--muted); font-size: 11.5px; line-height: 1.4; margin-top: 3px; }
   .sheethead { display: flex; justify-content: space-between; align-items: center; padding: 0 2px 10px; }
   .sheethead span { font-size: 13px; font-weight: 650; }
@@ -198,7 +198,15 @@
   footer button { color: var(--muted); font: inherit; background: transparent; border: 0; padding: 3px 4px 0; }
   footer button:hover, footer button.available { color: var(--text); }
   footer button.available { font-weight: 600; }
-  #checkUpdates { margin: 0; accent-color: var(--accent); }
+  input[type=checkbox] { margin: 0; accent-color: var(--accent); }
+  .row[hidden] { display: none; }
+  #studio:not([hidden]) { display: flex; align-items: center; padding-right: 9px; }
+  #studioLink { display: flex; flex: 1; align-items: center; gap: 9px; text-align: left; border: 0;
+    padding: 9px 11px; background: none; font: 550 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--text); }
+  #studioLink:hover .studioArrow { color: var(--text); transform: translate(1px,-1px); }
+  .studioMark { width: 28px; height: 28px; border-radius: 8px; color: var(--on-accent); background: var(--accent); padding: 5px; }
+  .studioArrow { margin-left: auto; width: 15px; color: var(--muted); transition: transform .15s; }
+  #studioLink small { display: block; color: var(--muted); font-size: 10.5px; font-weight: 400; }
   #updateState { font-size: 12px; font-weight: 550; }
 </style>
 </head>
@@ -258,9 +266,21 @@
     </div>
   </div>
 
+  <div class="card" id="studio" hidden>
+    <button id="studioLink" title="Browse Bullfighter Studio apps in your browser">
+      <svg class="studioMark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="8" height="8" rx="2.5"/><rect x="2" y="14" width="8" height="8" rx="2.5"/><rect x="13" y="14" width="8" height="8" rx="2.5"/><path d="M17 0Q18 5 23 6Q18 7 17 12Q16 7 11 6Q16 5 17 0Z"/></svg>
+      <span>Explore more apps<small>From Bullfighter Studio</small></span>
+      <svg class="studioArrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9"/></svg>
+    </button>
+    <button class="x" id="dismissStudio" aria-label="Hide studio apps" title="Hide studio apps">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg>
+    </button>
+  </div>
+
   <footer>
     <div id="escHint"></div>
     <button id="plink"></button><span id="updateLink"><span aria-hidden="true"> · </span><button id="updates" title="Check GitHub for new releases">Check for updates</button></span>
+    <span aria-hidden="true"> · </span><button id="privacy">Privacy</button>
   </footer>
 
   <!-- Pairing, tucked away behind the link button. -->
@@ -278,7 +298,7 @@
         <button class="btn primary" id="pair" disabled>Pair</button>
       </div>
     </div>
-    <div class="sheethint">Use the same code on both computers.</div>
+    <div class="sheethint" id="pairHint"></div>
   </div>
 
   <!-- Licensing (free for personal use, business license key), from the footer. -->
@@ -313,6 +333,23 @@
     </div>
     <div class="sheethint">When enabled, MagicInput checks GitHub as you open the panel. You choose when to download.</div>
   </div>
+  <div class="sheet" id="privacySheet" inert>
+    <div class="sheethead"><span>Privacy</span><button class="x" id="privacyClose" aria-label="Close privacy">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
+    <div class="card">
+      <div class="row"><div>Your devices connect directly
+        <div class="pdesc">Your keystrokes, pointer movements and clipboard stay on your local network.</div>
+      </div></div>
+      <label class="row" id="usageRow" hidden>
+        <input type="checkbox" id="shareUsage">
+        <span>Share daily usage count
+          <span class="pdesc" style="display:block">While connected, send Bullfighter Studio just the platform (Mac or Windows) once a day. No device ID. Our network provider sees your IP address.</span>
+        </span>
+      </label>
+      <div class="row pdesc" id="usageOff">This build sends no usage counts.</div>
+      <label class="row" id="studioRow" hidden><input type="checkbox" id="showStudio"><span>Show other Bullfighter Studio apps</span></label>
+    </div>
+  </div>
 </div>
 <script>
   const send = (t, v) => window.ipc.postMessage(JSON.stringify({ t, v }));
@@ -329,6 +366,17 @@
   $('power').onclick = () => send('login', !S?.login);
   $('auto').onclick = () => send('auto');
   $('agentToggle').onclick = () => send('show_agent_screens', !S.show_agent_screens);
+  $('studioLink').onclick = () => send('studio_apps');
+  $('dismissStudio').onclick = () => send('hide_studio_apps', true);
+  $('showStudio').onchange = () => send('hide_studio_apps', !$('showStudio').checked);
+  $('shareUsage').onchange = () => send('share_usage', $('shareUsage').checked);
+  const privacy = on => {
+    $('panel').classList.toggle('privacy', on);
+    $('privacySheet').inert = !on;
+    if (on) $('privacyClose').focus({ preventScroll: true });
+  };
+  $('privacy').onclick = () => privacy(true);
+  $('privacyClose').onclick = () => privacy(false);
   for (const id of ['clipboard', 'swap', 'tray']) $(id).onclick = () => { if (S) send(id, !S[id]); };
   const paint = el => el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min) * 100) + '%');
   for (const id of ['mouse_speed', 'scroll_speed']) {
@@ -353,7 +401,7 @@
   $('updateAction').onclick = () => send(S.update.state === 'available' ? 'update' : 'check_update');
   $('checkUpdates').onchange = () => send('check_updates', $('checkUpdates').checked);
   $('usheetClose').onclick = () => updates(false);
-  $('scrim').onclick = () => { pairing(false); licensing(false); updates(false); };
+  $('scrim').onclick = () => { pairing(false); licensing(false); updates(false); privacy(false); };
   const PHINT = 'One license covers all your computers.';
   $('plink').onclick = () => licensing(true);
   $('buy').onclick = () => send('buy');
@@ -374,6 +422,7 @@
     if ($('panel').classList.contains('pairing')) pairing(false);
     else if ($('panel').classList.contains('licensing')) licensing(false);
     else if ($('panel').classList.contains('updates')) updates(false);
+    else if ($('panel').classList.contains('privacy')) privacy(false);
     else send('close');
   });
 
@@ -462,14 +511,15 @@
       return `<div class="${cls}" data-i="${i}" style="${px(r)}${bg}"><div class="glass"></div>${detail}` +
         `<div class="bubble">${ICON[kind]}${esc(r.name || 'Display')}</div></div>`;
     }).join('');
-    const name = S.peer || S.last_peer?.name || (S.os === 'mac' ? 'PC' : 'Mac');
+    const peerOS = S.peer_os || S.last_peer?.os;
+    const name = S.peer || S.last_peer?.name || 'Mac or PC';
     const placed = S.placement || drag?.kind === 'peer';
-    const art = placed && PEER_ART[S.peer_os || S.last_peer?.os || (S.os === 'mac' ? 'Windows' : 'Mac')];
+    const art = PEER_ART[peerOS];
     const badge = offline(S) ? '<span class="offline-badge">Offline</span>' : '';
-    const pcls = ['peer', placed ? '' : 'auto', art ? 'art' : '', S.peer == null ? 'dim' : '',
+    const pcls = ['peer', placed || art ? '' : 'auto', art ? 'art' : '', S.peer == null ? 'dim' : '',
       badge ? 'offline' : '', drag?.kind === 'peer' ? 'dragging' : ''].join(' ');
     html += `<div class="${pcls}" id="peerBlock" title="${esc(name)}" style="${px(P)}${art ? ';background-image:' + art : ''}">${badge}<span class="glyph">${esc(name)}</span>` +
-      `<div class="bubble" aria-hidden="true">${ICON.pc}<span>${esc(name)}${S.placement ? '' : ' · drag to pin'}</span></div></div>`;
+      `<div class="bubble" aria-hidden="true">${peerOS === 'Mac' ? ICON.laptop : ICON.pc}<span>${esc(name)}${S.placement ? '' : ' · drag to pin'}</span></div></div>`;
     area.innerHTML = html;
   }
 
@@ -524,6 +574,7 @@
     pairing(false);
     licensing(false);
     updates(false);
+    privacy(false);
     render(s);
     void $('panel').offsetHeight;
     setTimeout(() => $('panel').classList.add('in'), 30);
@@ -546,7 +597,7 @@
       hint = 'Keep both computers on the same network';
     } else if (s.peer == null) {
       dot += ' wait';
-      hint = 'Use the link button above to pair computers';
+      hint = mac ? 'Use the link button to pair a Mac or PC' : 'Use the link button above to pair computers';
     } else {
       dot += ' ok';
       hint = s.placement ? 'The pointer crosses where the screens touch' : 'Push firmly past the left or right edge';
@@ -576,12 +627,22 @@
     $('trayLabel').textContent = mac ? 'Menu bar' : 'Tray icon';
     for (const id of ['clipboard', 'swap', 'tray']) $(id).classList.toggle('on', !!s[id]);
     $('code').textContent = s.code;
+    $('pairHint').textContent = mac
+      ? 'Enter the code from your other Mac or PC here. Allow Accessibility and Input Monitoring on each Mac.'
+      : 'Open MagicInput on the other computer and enter its code here. Keep both on the same network.';
     // Licensing (footer link and sheet): free for personal use, a key for businesses.
     const plan = { monthly: 'Monthly', yearly: 'Yearly', lifetime: 'Lifetime' }[s.license] || s.license;
     const label = s.license ? 'Business license' : 'Free for personal use';
     $('escHint').textContent = (mac ? '⌃⌥Esc' : 'Ctrl+Alt+Esc') + ' brings the pointer home';
     $('plink').textContent = label;
     const { state, version } = s.update;
+    const personal = !s.license && state !== 'store';
+    $('studio').hidden = !personal || !!s.hide_studio_apps;
+    $('studioRow').hidden = !personal;
+    $('showStudio').checked = !s.hide_studio_apps;
+    $('usageRow').hidden = !s.usage_available;
+    $('usageOff').hidden = !!s.usage_available;
+    $('shareUsage').checked = !!s.share_usage;
     const available = state === 'available';
     $('updateLink').hidden = state === 'store';
     $('updates').textContent = available ? 'Update to v' + version : 'Check for updates';

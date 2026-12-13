@@ -63,7 +63,39 @@ pub fn launch(background: bool) {
     let _ = cmd.spawn();
 }
 
+/// A LaunchAgent pointing to the installer breaks as soon as the disk is ejected.
+#[cfg(target_os = "macos")]
+fn temporary_copy(path: &std::path::Path) -> bool {
+    let volume = path.strip_prefix("/Volumes").ok().and_then(|p| p.iter().next()).and_then(|s| s.to_str());
+    let installer = volume.is_some_and(|name| {
+        name == "MagicInput" || name.strip_prefix("MagicInput ").is_some_and(|n| n.parse::<u32>().is_ok())
+    });
+    (installer && path.ends_with("MagicInput.app/Contents/MacOS/magicinput"))
+        || path.iter().any(|part| part == "AppTranslocation")
+}
+
+#[cfg(target_os = "macos")]
+fn explain_install() {
+    use objc2_app_kit::{NSAlert, NSApplication};
+    use objc2_foundation::NSString;
+    let Some(main) = objc2::MainThreadMarker::new() else { return };
+    let _app = NSApplication::sharedApplication(main);
+    let alert = NSAlert::new(main);
+    alert.setMessageText(&NSString::from_str("Move MagicInput to Applications"));
+    alert.setInformativeText(&NSString::from_str(
+        "Drag MagicInput to the Applications folder, then open it from there so sharing can start when you sign in."
+    ));
+    alert.runModal();
+}
+
 pub fn run(background: bool) {
+    #[cfg(target_os = "macos")]
+    if std::env::current_exe().is_ok_and(|path| temporary_copy(&path)) {
+        if !background {
+            explain_install();
+        }
+        return;
+    }
     // Opened from a new download while another copy is installed: update the installed copy
     // first (Windows asks for administrator rights), then open its window. This comes before
     // the check below so an old window that's still open doesn't take over.
@@ -234,6 +266,11 @@ pub fn run(background: bool) {
                     "swap" => save(|c| c.swap_ctrl_cmd = v.as_bool().unwrap_or(true)),
                     "clipboard" => save(|c| c.clipboard = v.as_bool().unwrap_or(true)),
                     "show_agent_screens" => save(|c| c.show_agent_screens = v.as_bool().unwrap_or(false)),
+                    "hide_studio_apps" => save(|c| c.hide_studio_apps = v.as_bool().unwrap_or(true)),
+                    "studio_apps" if !store && show_studio_apps(&Config::load()) => {
+                        open_url("https://bullfighterstudio.com/more-projects");
+                    }
+                    "share_usage" if crate::usage::available() => save(|c| c.share_usage = v.as_bool().unwrap_or(false)),
                     "mouse_speed" => save(|c| c.mouse_speed = v.as_f64().unwrap_or(1.0).clamp(0.25, 3.0)),
                     "scroll_speed" => save(|c| c.scroll_speed = v.as_f64().unwrap_or(1.0).clamp(0.25, 3.0)),
                     "new_code" => save(|c| c.code = config::new_code()),
@@ -750,6 +787,10 @@ fn move_display(id: u32, x: f64, y: f64) {
     }
 }
 
+fn show_studio_apps(c: &Config) -> bool {
+    !c.hide_studio_apps && crate::license::verify(&c.license).is_none()
+}
+
 fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release: &update::State) -> String {
     let c = Config::load();
     let own = own_displays(st, names);
@@ -780,6 +821,9 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         "version": env!("CARGO_PKG_VERSION"),
         "update": release,
         "check_updates": c.check_updates,
+        "hide_studio_apps": c.hide_studio_apps,
+        "usage_available": crate::usage::available(),
+        "share_usage": c.share_usage,
         "name": c.name,
         "code": c.code,
         "side": c.peer_side.map(|s| format!("{s:?}").to_lowercase()).unwrap_or_else(|| "auto".into()),
@@ -810,6 +854,18 @@ mod tests {
     use super::*;
     use crate::status::{LastPeer, Status};
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opening_the_dmg_cannot_install_a_temporary_login_path() {
+        for (root, temporary) in [
+            ("/Applications", false), ("/Volumes/External/Applications", false),
+            ("/Volumes/MagicInput", true), ("/Volumes/MagicInput 1", true),
+            ("/private/var/folders/example/AppTranslocation/abc/d", true)
+        ] {
+            let path = std::path::Path::new(root).join("MagicInput.app/Contents/MacOS/magicinput");
+            assert_eq!(temporary_copy(&path), temporary);
+        }
+    }
     #[test]
     fn sidecar_displays_get_the_ipad_preview() {
         assert_eq!(friendly_name("Sidecar Display".into()), "iPad");

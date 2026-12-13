@@ -49,18 +49,24 @@ fn compare(installed: &str, redirect: &str) -> State {
     }
 }
 
-/// Ask GitHub for the redirect only. Ignore local curl preferences and never follow it.
-pub fn check() -> State {
+/// Use the system client even when another executable is on the search path.
+pub(crate) fn system_curl() -> Option<Command> {
     #[cfg(target_os = "macos")]
-    let mut cmd = Command::new("/usr/bin/curl");
+    let cmd = Command::new("/usr/bin/curl");
     #[cfg(windows)]
-    let mut cmd = {
+    let cmd = {
         use std::os::windows::process::CommandExt;
-        let Some(root) = std::env::var_os("SystemRoot") else { return State::Failed };
+        let root = std::env::var_os("SystemRoot")?;
         let mut cmd = Command::new(std::path::PathBuf::from(root).join("System32/curl.exe"));
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         cmd
     };
+    Some(cmd)
+}
+
+/// Ask GitHub for the redirect only. Ignore local curl preferences and never follow it.
+pub fn check() -> State {
+    let Some(mut cmd) = system_curl() else { return State::Failed };
     let sink = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let result = cmd.args(["-q", "-fsSI", "--max-time", "10", "-o", sink, "-w", "%{redirect_url}", RELEASES_URL]).output();
     match result {

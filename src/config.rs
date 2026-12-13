@@ -94,6 +94,10 @@ pub struct Config {
     pub show_agent_screens: bool,
     /// Check GitHub for releases when opening the panel. Manual checks work either way.
     pub check_updates: bool,
+    /// Hide the local, dismissible link to other studio apps.
+    pub hide_studio_apps: bool,
+    /// Send a daily platform count when connected, only in builds with a receiver.
+    pub share_usage: bool,
     /// The keyboard follows the last click: after clicking with one computer's own mouse,
     /// the other computer's keyboard types there too (unless this one has its own keyboard).
     pub keyboard_follows_click: bool,
@@ -130,6 +134,8 @@ impl Default for Config {
             show_tray: false,
             show_agent_screens: false,
             check_updates: false,
+            hide_studio_apps: false,
+            share_usage: false,
             keyboard_follows_click: true,
             has_keyboard: false,
             airdrop: AirDrop::Auto,
@@ -198,6 +204,7 @@ impl Config {
         }
         let old = std::mem::replace(&mut self.id, new_id());
         self.machine = here;
+        self.share_usage = false;
         // An arrangement made here keeps pointing at this computer.
         if let Some(l) = self.layout.as_mut().filter(|l| l.owner == old) {
             l.owner = self.id.clone();
@@ -278,6 +285,18 @@ fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_consent_is_per_computer_and_studio_dismissal_persists() {
+        let mut cfg: Config = toml::from_str("machine = 'first'").unwrap();
+        assert!(!cfg.share_usage && !cfg.hide_studio_apps);
+        cfg.share_usage = true;
+        cfg.hide_studio_apps = true;
+        let mut back: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert!(back.share_usage && back.hide_studio_apps);
+        back.adopt_machine("second".into());
+        assert!(!back.share_usage && back.hide_studio_apps);
+    }
 
     #[test]
     fn automatic_update_checks_are_opt_in() {
