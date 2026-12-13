@@ -40,6 +40,7 @@
   .status span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .dot { width: 6px; height: 6px; border-radius: 50%; border: 1.5px solid var(--faint); flex: none; }
   .dot.ok { background: var(--accent); border-color: var(--accent); }
+  .dot.offline { background: #ed971c; border-color: rgba(0,0,0,.08); }
   .dot.wait { border-color: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: .2; } }
   .power { width: 34px; height: 34px; border-radius: 50%; border: 0; display: grid; place-items: center; flex: none;
@@ -56,14 +57,15 @@
   .round.on { background: var(--card-hover); color: var(--text); }
   .round svg { width: 15px; height: 15px; }
 
-  .panel { position: relative; }
+  /* Keep offscreen sheets out of the WebView's scroll area when a control gets focus. */
+  .panel { position: relative; overflow: clip; }
   .scrim { position: absolute; inset: 0; border-radius: 16px; background: rgba(0,0,0,.18); opacity: 0; pointer-events: none; transition: opacity .2s; }
   .sheet { position: absolute; left: 8px; right: 8px; bottom: 8px; padding: 12px; border-radius: 16px;
     background: var(--sheet); box-shadow: 0 -6px 30px rgba(0,0,0,.18), inset 0 0 0 .5px var(--edge);
     -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6);
     transform: translateY(calc(100% + 16px)); transition: transform .28s cubic-bezier(.2,.9,.3,1); }
-  .panel.pairing .scrim, .panel.licensing .scrim { opacity: 1; pointer-events: auto; }
-  .panel.pairing #sheet, .panel.licensing #psheet { transform: none; }
+  .panel.pairing .scrim, .panel.licensing .scrim, .panel.updates .scrim, .panel.privacy .scrim { opacity: 1; pointer-events: auto; }
+  .panel.pairing #sheet, .panel.licensing #psheet, .panel.updates #usheet, .panel.privacy #privacySheet { transform: none; }
   .pdesc { color: var(--muted); font-size: 11.5px; line-height: 1.4; margin-top: 3px; }
   .sheethead { display: flex; justify-content: space-between; align-items: center; padding: 0 2px 10px; }
   .sheethead span { font-size: 13px; font-weight: 650; }
@@ -80,6 +82,16 @@
     background: transparent; color: var(--muted); box-shadow: inset 0 0 0 .5px var(--edge); transition: background .15s, color .15s; }
   .pill:hover { background: var(--card-hover); }
   .pill.on { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+  #agentToggle { margin: 0 8px 0 auto; color: var(--muted); background: transparent; border: 0;
+    border-radius: 6px; font: inherit; font-size: 11px; padding: 1px 5px; }
+  #agentToggle:hover { color: var(--text); background: var(--card-hover); }
+  #agentStrip:not([hidden]) { display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+    border-top: .5px solid var(--edge); color: var(--muted); font-size: 10px; }
+  #agentStrip strong { display: block; color: var(--text); font-weight: 550; font-size: 11px; }
+  #agentList { display: flex; gap: 4px; flex: 1; justify-content: flex-end; }
+  #agentList span { flex: 0 1 30px; height: 19px; border-radius: 4px; display: grid; place-items: center;
+    background: linear-gradient(135deg, #7787ba, #343855); box-shadow: inset 0 0 0 1px var(--screen-edge);
+    color: white; font-weight: 600; }
   .hint { color: var(--muted); font-size: 11px; padding: 0 12px 10px; text-align: center; min-height: 14px; }
 
   #arrange { position: relative; height: 118px; margin: 2px 8px 0; touch-action: none; }
@@ -92,6 +104,21 @@
     background: radial-gradient(circle, rgba(255,255,255,.95) 0 34%, transparent 40%) center / 20% 100% repeat-x, rgba(255,255,255,.4);
     backdrop-filter: blur(4px); }
   .scr.main .dock { display: block; }
+  /* Sidecar doesn't always supply a desktop picture. Give the tablet and its hover icon
+     the same artwork, with a small bezel and home indicator. */
+  .scr.ipad { --tablet: radial-gradient(ellipse at 0% 0%, #ffde82, #ff787a 34%, transparent 35%),
+      radial-gradient(ellipse at 100% 100%, #66f0db, #00a4bf 40%, transparent 41%),
+      linear-gradient(135deg, #af55df, #474fd1 53%, #062664);
+    container-type: size; border-radius: 7px; }
+  .scr.ipad, .ipad-icon { background: var(--tablet) center / cover no-repeat; }
+  .scr.ipad .glass, .ipad-icon { border-radius: inherit; box-shadow: inset 0 0 0 2px #1d1d21; }
+  .scr.ipad .glass::after, .ipad-icon::after { content: ""; position: absolute; bottom: 9%; left: 34%;
+    width: 32%; height: 1.5px; border-radius: 2px; background: white; box-shadow: 0 0 2px rgba(0,0,0,.4); }
+  .ipad-icon { position: relative; width: 16px; height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 1px #1d1d21; }
+  .ipad-icon::after { bottom: 2px; height: 1px; }
+  .ipad-label { position: absolute; inset: 0; display: grid; place-items: center; color: white;
+    text-shadow: 0 1px 3px rgba(0,0,0,.8); font-size: 9px; font-weight: 600; }
+  @container (max-width: 30px) or (max-height: 24px) { .ipad-label { display: none; } }
   [data-os=windows] .scr .bar, [data-os=windows] .scr .dock { display: none; }
   .scr.movable, .peer { cursor: grab; }
   .scr.movable:hover, .peer:hover { box-shadow: 0 0 0 1.5px var(--accent), 0 4px 12px rgba(0,0,0,.22); }
@@ -99,12 +126,25 @@
     display: flex; align-items: center; justify-content: center; text-align: center; padding: 3px; overflow: visible;
     background: linear-gradient(160deg, var(--peer-a), var(--peer-b)); box-shadow: 0 0 0 .5px var(--screen-edge), 0 4px 12px rgba(0,0,0,.25);
     transition: left .2s, top .2s, box-shadow .15s; }
-  .peer .glyph { opacity: .85; }
+  .peer .glyph { opacity: .85; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* A look-alike picture for the other computer, so it's clear which one it is. */
   .peer.art { background: #1f5fbf center / cover no-repeat; color: #fff; }
   .peer.art .glyph { position: absolute; left: 0; right: 0; bottom: 18%; font-size: 8.5px; opacity: .95; text-shadow: 0 1px 2px rgba(0,0,0,.5);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }
+    padding: 0 4px; }
   .peer.auto { background: transparent; color: var(--muted); box-shadow: none; border: 1.5px dashed var(--faint); }
+  .peer.art.dim::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: inherit;
+    filter: grayscale(.85) brightness(.65); }
+  .peer.offline { container-type: size; flex-direction: column; gap: 3px; }
+  .peer.offline .glyph { position: relative; bottom: auto; font-size: 10px; }
+  .offline-badge { position: relative; display: flex; align-items: center; gap: 4px; padding: 3px 7px;
+    border-radius: 10px; color: white; background: rgba(12,12,15,.8); font-size: 10px; line-height: 1.3; }
+  .offline-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #ffb340; }
+  @container (max-height: 37px) or (max-width: 55px) {
+    .peer.offline .glyph { display: none; }
+  }
+  @container (max-width: 55px) or (max-height: 18px) {
+    .offline-badge { padding: 3px; font-size: 0; gap: 0; }
+  }
   .dragging { cursor: grabbing !important; transition: none !important; z-index: 3; box-shadow: 0 0 0 2px var(--accent), 0 8px 20px rgba(0,0,0,.3) !important; }
   /* Name bubble on hover, like the one in Displays. */
   .bubble { position: absolute; left: 50%; bottom: calc(100% + 7px); transform: translateX(-50%) translateY(3px) scale(.96);
@@ -113,6 +153,8 @@
     box-shadow: 0 4px 16px rgba(0,0,0,.18), 0 0 0 .5px var(--edge); transition: opacity .14s, transform .18s cubic-bezier(.2,.9,.3,1.2); z-index: 5; }
   .bubble::after { content: ""; position: absolute; left: 50%; top: 100%; transform: translateX(-50%); border: 5px solid transparent; border-top-color: var(--bubble); }
   .bubble svg { width: 13px; height: 13px; }
+  .peer .bubble { max-width: calc(100% + 48px); }
+  .peer .bubble span { overflow: hidden; text-overflow: ellipsis; }
   .scr:hover .bubble, .peer:hover .bubble { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
   .dragging .bubble { opacity: 0 !important; }
 
@@ -153,12 +195,19 @@
   input[type=text]:focus { box-shadow: inset 0 0 0 1.5px var(--accent); }
   input[type=text]::placeholder { color: var(--faint); text-transform: none; letter-spacing: 0; font: 400 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
   footer { text-align: center; color: var(--faint); font-size: 10.5px; padding: 10px 0 0; }
-  footer a { color: var(--muted); text-decoration: none; cursor: default; }
-  footer a:hover { color: var(--text); }
-  footer div + div { margin-top: 2px; }
-  .update { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 8px 8px 8px 12px; }
-  .update[hidden] { display: none; }
-  .update .grow { flex: 1; font-size: 12px; font-weight: 500; }
+  footer button { color: var(--muted); font: inherit; background: transparent; border: 0; padding: 3px 4px 0; }
+  footer button:hover, footer button.available { color: var(--text); }
+  footer button.available { font-weight: 600; }
+  input[type=checkbox] { margin: 0; accent-color: var(--accent); }
+  .row[hidden] { display: none; }
+  #studio:not([hidden]) { display: flex; align-items: center; padding-right: 9px; }
+  #studioLink { display: flex; flex: 1; align-items: center; gap: 9px; text-align: left; border: 0;
+    padding: 9px 11px; background: none; font: 550 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--text); }
+  #studioLink:hover .studioArrow { color: var(--text); transform: translate(1px,-1px); }
+  .studioMark { width: 28px; height: 28px; border-radius: 8px; color: var(--on-accent); background: var(--accent); padding: 5px; }
+  .studioArrow { margin-left: auto; width: 15px; color: var(--muted); transition: transform .15s; }
+  #studioLink small { display: block; color: var(--muted); font-size: 10.5px; font-weight: 400; }
+  #updateState { font-size: 12px; font-weight: 550; }
 </style>
 </head>
 <body>
@@ -167,7 +216,7 @@
     <svg class="logo" viewBox="96 96 832 832" aria-hidden="true"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E6E6E9"/></linearGradient></defs><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)" stroke="rgba(0,0,0,.08)" stroke-width="6"/><path d="M341 306 H529 A86 86 0 0 1 615 392 V580 A86 86 0 0 1 529 666 H341 A86 86 0 0 1 255 580 V392 A86 86 0 0 1 341 306 Z M495 358 H683 A86 86 0 0 1 769 444 V632 A86 86 0 0 1 683 718 H495 A86 86 0 0 1 409 632 V444 A86 86 0 0 1 495 358 Z" fill="#111114" fill-rule="evenodd"/></svg>
     <div class="title">
       <h1>MagicInput</h1>
-      <div class="status"><span class="dot" id="dot"></span><span id="status">Starting…</span></div>
+      <div class="status" role="status"><span class="dot" id="dot"></span><span id="status">Starting…</span></div>
     </div>
     <button class="round" id="pairBtn" title="Pairing">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>
@@ -178,9 +227,17 @@
   </header>
 
   <div class="card">
-    <div class="cardhead"><span>Displays</span><button class="pill" id="auto">Auto</button></div>
+    <div class="cardhead">
+      <span>Displays</span>
+      <button id="agentToggle" aria-controls="agentStrip" aria-expanded="false" hidden>Show agents</button>
+      <button class="pill" id="auto">Auto</button>
+    </div>
     <div id="arrange"></div>
     <div class="hint" id="sideHint"></div>
+    <div id="agentStrip" hidden>
+      <div><strong>Agents UCU</strong>No pointer sharing</div>
+      <div id="agentList"></div>
+    </div>
   </div>
 
   <div class="tiles">
@@ -209,16 +266,26 @@
     </div>
   </div>
 
-  <div class="card update" id="update" hidden>
-    <span class="grow" id="updateText"></span>
-    <button class="btn primary" id="updateBtn">Download</button>
+  <div class="card" id="studio" hidden>
+    <button id="studioLink" title="Browse Bullfighter Studio apps in your browser">
+      <svg class="studioMark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="8" height="8" rx="2.5"/><rect x="2" y="14" width="8" height="8" rx="2.5"/><rect x="13" y="14" width="8" height="8" rx="2.5"/><path d="M17 0Q18 5 23 6Q18 7 17 12Q16 7 11 6Q16 5 17 0Z"/></svg>
+      <span>Explore more apps<small>From Bullfighter Studio</small></span>
+      <svg class="studioArrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9"/></svg>
+    </button>
+    <button class="x" id="dismissStudio" aria-label="Hide studio apps" title="Hide studio apps">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg>
+    </button>
   </div>
 
-  <footer><div id="escHint"></div><div id="links"></div></footer>
+  <footer>
+    <div><span id="escHint"></span><span aria-hidden="true"> · </span><button id="report">Report a problem</button></div>
+    <button id="plink"></button><span id="updateLink"><span aria-hidden="true"> · </span><button id="updates" title="Check GitHub for new releases">Check for updates</button></span>
+    <span aria-hidden="true"> · </span><button id="privacy">Privacy</button>
+  </footer>
 
   <!-- Pairing, tucked away behind the link button. -->
   <div class="scrim" id="scrim"></div>
-  <div class="sheet" id="sheet">
+  <div class="sheet" id="sheet" inert>
     <div class="sheethead"><span>Pairing</span><button class="x" id="sheetClose" title="Close">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
     <div class="card">
@@ -231,11 +298,11 @@
         <button class="btn primary" id="pair" disabled>Pair</button>
       </div>
     </div>
-    <div class="sheethint">Use the same code on both computers.</div>
+    <div class="sheethint" id="pairHint"></div>
   </div>
 
   <!-- Licensing (free for personal use, business license key), from the footer. -->
-  <div class="sheet" id="psheet">
+  <div class="sheet" id="psheet" inert>
     <div class="sheethead"><span>MagicInput for business</span><button class="x" id="psheetClose" title="Close">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
     <div class="card">
@@ -250,21 +317,66 @@
     </div>
     <div class="sheethint" id="pHint"></div>
   </div>
+
+  <div class="sheet" id="usheet" inert>
+    <div class="sheethead"><span>MagicInput updates</span><button class="x" id="usheetClose" aria-label="Close updates">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
+    <div class="card">
+      <div class="row">
+        <div class="grow"><div id="updateState" role="status"></div><div class="pdesc" id="installed"></div></div>
+        <button class="btn primary" id="updateAction">Check again</button>
+      </div>
+      <label class="row">
+        <input type="checkbox" id="checkUpdates">
+        <span>Automatically check for updates</span>
+      </label>
+    </div>
+    <div class="sheethint">When enabled, MagicInput checks GitHub as you open the panel. You choose when to download.</div>
+  </div>
+  <div class="sheet" id="privacySheet" inert>
+    <div class="sheethead"><span>Privacy</span><button class="x" id="privacyClose" aria-label="Close privacy">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
+    <div class="card">
+      <div class="row"><div>Your devices connect directly
+        <div class="pdesc">Your keystrokes, pointer movements and clipboard stay on your local network.</div>
+      </div></div>
+      <label class="row" id="usageRow" hidden>
+        <input type="checkbox" id="shareUsage">
+        <span>Share daily usage count
+          <span class="pdesc" style="display:block">While connected, send Bullfighter Studio just the platform (Mac or Windows) once a day. No device ID. Our network provider sees your IP address.</span>
+        </span>
+      </label>
+      <div class="row pdesc" id="usageOff">This build sends no usage counts.</div>
+      <label class="row" id="studioRow" hidden><input type="checkbox" id="showStudio"><span>Show other Bullfighter Studio apps</span></label>
+    </div>
+  </div>
 </div>
 <script>
   const send = (t, v) => window.ipc.postMessage(JSON.stringify({ t, v }));
   const $ = id => document.getElementById(id);
   const ICON = {
     laptop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4.5" y="5" width="15" height="10.5" rx="1.5"/><path d="M2.5 18.5h19" stroke-linecap="round"/></svg>',
-    ipad: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/></svg>',
+    ipad: '<span class="ipad-icon" aria-hidden="true"></span>',
     monitor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12.5" rx="1.5"/><path d="M9 20h6M12 16.5V20" stroke-linecap="round"/></svg>',
     pc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12.5" rx="1.5"/><path d="M8 20h8M12 16.5V20" stroke-linecap="round"/></svg>',
   };
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  let S = null, walls = {}, ready = false, sent = 0;
+  let S = null, walls = {}, ready = false, sentHeight = 0;
 
   $('power').onclick = () => send('login', !S?.login);
   $('auto').onclick = () => send('auto');
+  $('agentToggle').onclick = () => send('show_agent_screens', !S.show_agent_screens);
+  $('studioLink').onclick = () => send('studio_apps');
+  $('dismissStudio').onclick = () => send('hide_studio_apps', true);
+  $('showStudio').onchange = () => send('hide_studio_apps', !$('showStudio').checked);
+  $('shareUsage').onchange = () => send('share_usage', $('shareUsage').checked);
+  const privacy = on => {
+    $('panel').classList.toggle('privacy', on);
+    $('privacySheet').inert = !on;
+    if (on) $('privacyClose').focus({ preventScroll: true });
+  };
+  $('privacy').onclick = () => privacy(true);
+  $('privacyClose').onclick = () => privacy(false);
   for (const id of ['clipboard', 'swap', 'tray']) $(id).onclick = () => { if (S) send(id, !S[id]); };
   const paint = el => el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min) * 100) + '%');
   for (const id of ['mouse_speed', 'scroll_speed']) {
@@ -272,15 +384,28 @@
     $(id).onchange = () => send(id, +$(id).value);
   }
   $('newCode').onclick = () => send('new_code');
-  const pairing = on => { $('panel').classList.toggle('pairing', on); $('pairBtn').classList.toggle('on', on); if (on) setTimeout(() => $('pairInput').focus(), 250); };
+  const pairing = on => { $('panel').classList.toggle('pairing', on); $('sheet').inert = !on; $('pairBtn').classList.toggle('on', on); if (on) setTimeout(() => $('pairInput').focus(), 250); };
   $('pairBtn').onclick = () => pairing(!$('panel').classList.contains('pairing'));
-  const licensing = on => { $('panel').classList.toggle('licensing', on); if (on) setTimeout(() => $('licInput').focus(), 250); };
+  const licensing = on => { $('panel').classList.toggle('licensing', on); $('psheet').inert = !on; if (on) setTimeout(() => $('licInput').focus(), 250); };
   $('sheetClose').onclick = () => pairing(false);
   $('psheetClose').onclick = () => licensing(false);
-  $('scrim').onclick = () => { pairing(false); licensing(false); };
+  const updates = on => {
+    $('panel').classList.toggle('updates', on);
+    $('usheet').inert = !on;
+    if (on) setTimeout(() => $('usheetClose').focus({ preventScroll: true }), 300);
+  };
+  $('updates').onclick = () => {
+    updates(true);
+    if (!['available', 'checking'].includes(S.update.state)) send('check_update');
+  };
+  $('updateAction').onclick = () => send(S.update.state === 'available' ? 'update' : 'check_update');
+  $('checkUpdates').onchange = () => send('check_updates', $('checkUpdates').checked);
+  $('usheetClose').onclick = () => updates(false);
+  $('scrim').onclick = () => { pairing(false); licensing(false); updates(false); privacy(false); };
   const PHINT = 'One license covers all your computers.';
+  $('plink').onclick = () => licensing(true);
+  $('report').onclick = () => send('report');
   $('buy').onclick = () => send('buy');
-  $('updateBtn').onclick = () => send('update');
   $('licInput').oninput = () => { $('activate').disabled = !$('licInput').value.includes('.'); $('pHint').textContent = PHINT; };
   $('activate').onclick = () => send('license', $('licInput').value);
   $('licInput').onkeydown = e => { if (e.key === 'Enter' && !$('activate').disabled) $('activate').click(); };
@@ -297,6 +422,8 @@
     if (e.key !== 'Escape') return;
     if ($('panel').classList.contains('pairing')) pairing(false);
     else if ($('panel').classList.contains('licensing')) licensing(false);
+    else if ($('panel').classList.contains('updates')) updates(false);
+    else if ($('panel').classList.contains('privacy')) privacy(false);
     else send('close');
   });
 
@@ -309,7 +436,12 @@
     return { x: x0, y: y0, w: Math.max(...rs.map(r => r.x + r.w)) - x0, h: Math.max(...rs.map(r => r.y + r.h)) - y0 }; };
   const horiz = side => side === 'left' || side === 'right';
 
-  function besideRect(p, U, size) {
+  function besideRect(p, screens, size) {
+    // In an L-shaped layout, only displays that span this part of the edge can touch it.
+    const touching = screens.filter(r => horiz(p.side)
+      ? r.y < p.offset + p.length && r.y + r.h > p.offset
+      : r.x < p.offset + p.length && r.x + r.w > p.offset);
+    const U = union(touching.length ? touching : screens);
     const along = p.length, across = horiz(p.side) ? size.w * along / size.h : size.h * along / size.w;
     if (p.side === 'right') return { x: U.x + U.w, y: p.offset, w: across, h: along };
     if (p.side === 'left') return { x: U.x - across, y: p.offset, w: across, h: along };
@@ -328,8 +460,8 @@
     const snaps = [];
     for (const r of screens) { const a0 = horiz(side) ? r.y : r.x, alen = horiz(side) ? r.h : r.w;
       snaps.push(a0, a0 + alen - length, a0 + alen / 2 - length / 2); }
-    const tol = ulen * 0.08;
-    for (const sp of snaps) if (Math.abs(sp - offset) < tol) { offset = sp; break; }
+    const nearest = snaps.reduce((a, b) => Math.abs(a - offset) <= Math.abs(b - offset) ? a : b);
+    if (Math.abs(nearest - offset) < ulen * 0.08) offset = nearest;
     return { side, offset, length };
   }
 
@@ -354,13 +486,15 @@
   };
 
   const kindOf = r => /ipad/i.test(r.name) ? 'ipad' : /built-in/i.test(r.name) ? 'laptop' : 'monitor';
+  // A pinned display can predate this service session. Auto starts with an empty pairing slot.
+  const offline = s => s.running && !s.waiting_for_permission && s.peer == null && !!(s.last_peer || s.placement);
 
   function drawArrange() {
     if (!S || !S.screens.length) { area.innerHTML = ''; return; }
     const screens = S.screens.map((r, i) => drag?.kind === 'screen' && drag.i === i ? { ...r, ...drag.rect } : r);
     const U = union(S.screens), size = S.peer_size;
     const p = drag?.kind === 'peer' ? drag.p : (S.placement || { side: 'right', offset: U.y + U.h / 2 - size.h / 2, length: size.h });
-    const P = besideRect(p, U, size), all = union([...screens, P]);
+    const P = besideRect(p, S.screens, size), all = union([...screens, P]);
     if (!drag || !view) {
       const pad = 0.1, W = area.clientWidth, H = area.clientHeight;
       const ext = { x: all.x - all.w * pad, y: all.y - all.h * pad - all.h * 0.12, w: all.w * (1 + 2 * pad), h: all.h * (1 + 2 * pad + 0.12) };
@@ -370,18 +504,23 @@
     const px = r => `left:${r.x * view.k + view.ox}px;top:${r.y * view.k + view.oy}px;width:${r.w * view.k - 1.5}px;height:${r.h * view.k - 1.5}px`;
     let html = screens.map((r, i) => {
       const movable = r.id != null && !r.main && screens.length > 1;
-      const cls = ['scr', r.main ? 'main' : '', movable ? 'movable' : '', drag?.kind === 'screen' && drag.i === i ? 'dragging' : ''].join(' ');
+      const kind = kindOf(r);
+      const cls = ['scr', kind, r.main ? 'main' : '', movable ? 'movable' : '', drag?.kind === 'screen' && drag.i === i ? 'dragging' : ''].join(' ');
       // Windows has no wallpapers to show here, so its own screens get the Windows look too.
-      const bg = walls[i] ? `;background-image:url('${walls[i]}')` : S.os === 'windows' ? `;background-image:${PEER_ART.Windows}` : '';
-      return `<div class="${cls}" data-i="${i}" style="${px(r)}${bg}"><div class="glass"></div><div class="bar"></div><div class="dock"></div>` +
-        `<div class="bubble">${ICON[kindOf(r)]}${esc(r.name || 'Display')}</div></div>`;
+      const bg = walls[r.id] ? `;${kind === 'ipad' ? '--tablet' : 'background-image'}:url('${walls[r.id]}')` : S.os === 'windows' ? `;background-image:${PEER_ART.Windows}` : '';
+      const detail = kind === 'ipad' ? '<span class="ipad-label">iPad</span>' : '<div class="bar"></div><div class="dock"></div>';
+      return `<div class="${cls}" data-i="${i}" style="${px(r)}${bg}"><div class="glass"></div>${detail}` +
+        `<div class="bubble">${ICON[kind]}${esc(r.name || 'Display')}</div></div>`;
     }).join('');
-    const name = S.peer || (S.os === 'mac' ? 'PC' : 'Mac');
+    const peerOS = S.peer_os || S.last_peer?.os;
+    const name = S.peer || S.last_peer?.name || 'Mac or PC';
     const placed = S.placement || drag?.kind === 'peer';
-    const art = placed && PEER_ART[S.peer_os || (S.os === 'mac' ? 'Windows' : 'Mac')];
-    const pcls = ['peer', placed ? '' : 'auto', art ? 'art' : '', drag?.kind === 'peer' ? 'dragging' : ''].join(' ');
-    html += `<div class="${pcls}" id="peerBlock" style="${px(P)}${art ? ';background-image:' + art : ''}"><span class="glyph">${esc(name)}</span>` +
-      `<div class="bubble">${ICON.pc}${esc(name)}${S.placement ? '' : ' · drag to pin'}</div></div>`;
+    const art = PEER_ART[peerOS];
+    const badge = offline(S) ? '<span class="offline-badge">Offline</span>' : '';
+    const pcls = ['peer', placed || art ? '' : 'auto', art ? 'art' : '', S.peer == null ? 'dim' : '',
+      badge ? 'offline' : '', drag?.kind === 'peer' ? 'dragging' : ''].join(' ');
+    html += `<div class="${pcls}" id="peerBlock" title="${esc(name)}" style="${px(P)}${art ? ';background-image:' + art : ''}">${badge}<span class="glyph">${esc(name)}</span>` +
+      `<div class="bubble" aria-hidden="true">${peerOS === 'Mac' ? ICON.laptop : ICON.pc}<span>${esc(name)}${S.placement ? '' : ' · drag to pin'}</span></div></div>`;
     area.innerHTML = html;
   }
 
@@ -398,7 +537,7 @@
     if (el.id === 'peerBlock') {
       const U = union(S.screens);
       const p = S.placement || { side: 'right', offset: U.y + U.h / 2 - S.peer_size.h / 2, length: S.peer_size.h };
-      const P = besideRect(p, U, S.peer_size);
+      const P = besideRect(p, S.screens, S.peer_size);
       drag = { kind: 'peer', p, gx: w.x - (P.x + P.w / 2), gy: w.y - (P.y + P.h / 2) };
     } else {
       const i = +el.dataset.i, r = S.screens[i];
@@ -423,7 +562,7 @@
     } else {
       const r = S.screens[d.i], others = S.screens.filter((_, j) => j !== d.i);
       const p = placementAt(cx, cy, union(others), others, { w: r.w, h: r.h });
-      const R = besideRect(p, union(others), { w: r.w, h: r.h });
+      const R = besideRect(p, others, { w: r.w, h: r.h });
       S.screens = S.screens.map((s, j) => j === d.i ? { ...s, x: R.x, y: R.y } : s);
       send('move_display', { id: r.id, x: R.x, y: R.y });
     }
@@ -435,6 +574,8 @@
     $('panel').classList.remove('in');
     pairing(false);
     licensing(false);
+    updates(false);
+    privacy(false);
     render(s);
     void $('panel').offsetHeight;
     setTimeout(() => $('panel').classList.add('in'), 30);
@@ -445,36 +586,75 @@
   window.render = s => {
     const mac = s.os === 'mac';
     document.documentElement.dataset.os = s.os;
-    let dot = 'dot', text;
-    if (!s.running) text = s.login ? 'Starting…' : 'Off';
-    else if (!s.peer) { dot += ' wait'; text = 'Looking for your other computer…'; }
-    else { dot += ' ok'; text = s.controlling ? 'Controlling ' + s.peer : s.controlled ? s.peer + ' is in control' : s.keyboard_to_peer ? 'Keyboard typing on ' + s.peer : 'Connected to ' + s.peer; }
-    $('dot').className = dot; $('status').textContent = text;
+    let dot = 'dot', text = s.status, hint;
+    if (!s.running) {
+      text = s.login ? 'Starting…' : 'Off';
+      hint = s.login ? 'Waiting for the background service…' : 'Turn on MagicInput to share your pointer';
+    } else if (s.waiting_for_permission) {
+      hint = 'Allow Accessibility and Input Monitoring';
+    } else if (offline(s)) {
+      dot += ' offline';
+      if (!s.last_peer) text = 'Offline · Searching…';
+      hint = 'Keep both computers on the same network';
+    } else if (s.peer == null) {
+      dot += ' wait';
+      hint = mac ? 'Use the link button to pair a Mac or PC' : 'Use the link button above to pair computers';
+    } else {
+      dot += ' ok';
+      hint = s.placement ? 'The pointer crosses where the screens touch' : 'Push firmly past the left or right edge';
+    }
+    $('dot').className = dot;
+    if ($('status').textContent !== text) $('status').textContent = $('status').title = text;
     $('power').classList.toggle('on', s.login);
     $('power').title = s.login ? 'On, starts at login' : 'Off';
 
     if (!drag) { S = s; view = null; drawArrange(); }
     $('auto').classList.toggle('on', !s.placement);
-    $('sideHint').textContent = s.placement ? 'The pointer crosses where the screens touch' : 'Push firmly past the left or right edge';
+    const agents = s.agent_screens || [];
+    const expanded = mac && agents.length > 0 && s.show_agent_screens;
+    $('agentToggle').hidden = !mac || !agents.length;
+    $('agentToggle').textContent = expanded ? 'Hide agents' : 'Show agents';
+    $('agentToggle').setAttribute('aria-expanded', String(expanded));
+    $('agentStrip').hidden = !expanded;
+    $('agentList').innerHTML = expanded ? agents.map((name, i) =>
+      `<span role="img" aria-label="${esc(name)}" title="${esc(name)}">${i + 1}</span>`).join('') : '';
+    $('sideHint').textContent = hint;
     for (const id of ['mouse_speed', 'scroll_speed']) {
       if (document.activeElement !== $(id)) { $(id).value = s[id]; $(id + '_v').textContent = (+s[id]).toFixed(2) + '×'; paint($(id)); }
     }
     $('swapLabel').textContent = mac ? '⌘ as Ctrl' : 'Ctrl as ⌘';
     // Two Macs (or two PCs) share the same shortcuts: there's nothing to swap.
-    $('swap').hidden = !!s.peer_os && s.peer_os === (mac ? 'Mac' : 'Windows');
+    $('swap').hidden = (s.peer_os || s.last_peer?.os) === (mac ? 'Mac' : 'Windows');
     $('trayLabel').textContent = mac ? 'Menu bar' : 'Tray icon';
     for (const id of ['clipboard', 'swap', 'tray']) $(id).classList.toggle('on', !!s[id]);
     $('code').textContent = s.code;
+    $('pairHint').textContent = mac
+      ? 'Enter the code from your other Mac or PC here. Allow Accessibility and Input Monitoring on each Mac.'
+      : 'Open MagicInput on the other computer and enter its code here. Keep both on the same network.';
     // Licensing (footer link and sheet): free for personal use, a key for businesses.
     const plan = { monthly: 'Monthly', yearly: 'Yearly', lifetime: 'Lifetime' }[s.license] || s.license;
     const label = s.license ? 'Business license' : 'Free for personal use';
     $('escHint').textContent = (mac ? '⌃⌥Esc' : 'Ctrl+Alt+Esc') + ' brings the pointer home';
-    $('links').innerHTML = '<a id="plink">' + esc(label) + '</a> · <a id="rlink">Report a problem</a>';
-    $('plink').onclick = () => licensing(true);
-    $('rlink').onclick = () => send('report');
-    // A newer version is out: say so above the footer.
-    $('update').hidden = !s.update;
-    if (s.update) $('updateText').textContent = 'MagicInput ' + s.update + ' is available';
+    $('plink').textContent = label;
+    const { state, version } = s.update;
+    const personal = !s.license && state !== 'store';
+    $('studio').hidden = !personal || !!s.hide_studio_apps;
+    $('studioRow').hidden = !personal;
+    $('showStudio').checked = !s.hide_studio_apps;
+    $('usageRow').hidden = !s.usage_available;
+    $('usageOff').hidden = !!s.usage_available;
+    $('shareUsage').checked = !!s.share_usage;
+    const available = state === 'available';
+    $('updateLink').hidden = state === 'store';
+    $('updates').textContent = available ? 'Update to v' + version : 'Check for updates';
+    $('updates').classList.toggle('available', available);
+    $('installed').textContent = 'Installed version ' + s.version;
+    const message = available ? 'Version ' + version + ' is available'
+      : state === 'current' ? 'You’re up to date' : state === 'failed' ? 'Couldn’t check for updates' : 'Checking for updates…';
+    if ($('updateState').textContent !== message) $('updateState').textContent = message;
+    $('updateAction').disabled = state === 'checking' || state === 'idle';
+    $('updateAction').textContent = available ? 'View release ↗' : state === 'failed' ? 'Try again' : 'Check again';
+    $('checkUpdates').checked = !!s.check_updates;
     $('pState').textContent = s.license ? 'Business license · ' + plan : 'Free for personal use';
     $('pDesc').textContent = s.license
       ? 'Active on this computer. Thank you for supporting MagicInput.'
@@ -482,14 +662,14 @@
     $('buy').style.display = s.license ? 'none' : '';
     if (!$('licInput').value) $('pHint').textContent = PHINT + ' v' + s.version;
 
-    // First paint done: tell the app our height so it can attach and show the panel, then fade in.
-    if (ready && sent && $('panel').offsetHeight !== sent) send('resize', sent = $('panel').offsetHeight);
+    // Keep the full panel visible when the optional agent row appears or disappears.
+    if (sentHeight && $('panel').offsetHeight !== sentHeight) send('resize', sentHeight = $('panel').offsetHeight);
     if (!ready) {
       ready = true;
       // Measure once fonts are in (they change the height). Timers, not animation frames: the
       // window is still hidden, so frames don't run yet.
       document.fonts.ready.then(() => setTimeout(() => {
-        send('ready', sent = $('panel').offsetHeight);
+        send('ready', sentHeight = $('panel').offsetHeight);
         setTimeout(() => $('panel').classList.add('in'), 40);
       }, 0));
     }

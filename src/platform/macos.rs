@@ -76,6 +76,8 @@ unsafe extern "C" {
     fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
     fn CGDisplayBounds(display: u32) -> CGRect;
     fn CGDisplayIsMain(display: u32) -> u32;
+    fn CGDisplayVendorNumber(display: u32) -> u32;
+    fn CGDisplayModelNumber(display: u32) -> u32;
     fn CGBeginDisplayConfiguration(config: *mut Ref) -> i32;
     fn CGConfigureDisplayOrigin(config: Ref, display: u32, x: i32, y: i32) -> i32;
     fn CGCompleteDisplayConfiguration(config: Ref, option: u32) -> i32;
@@ -301,7 +303,18 @@ pub fn pointer_scale() -> f64 {
     1.0
 }
 
-/// Displays with their ids, and whether each is the main one (the one with the menu bar).
+/// UCU sets both IDs on its private desktops. Other virtual displays, including Sidecar,
+/// are part of the user's workspace. Screen names can change as macOS numbers duplicates.
+pub fn is_agent_display(id: u32) -> bool {
+    unsafe { is_ucu_desktop(CGDisplayVendorNumber(id), CGDisplayModelNumber(id)) }
+}
+
+fn is_ucu_desktop(vendor: u32, model: u32) -> bool {
+    const UCU: u32 = 0x55c1;
+    vendor == UCU && model == UCU
+}
+
+/// User displays shared by the panel, input routing and the screens we advertise.
 pub fn display_list() -> Vec<(u32, Rect, bool)> {
     unsafe {
         let mut ids = [0u32; 16];
@@ -309,6 +322,7 @@ pub fn display_list() -> Vec<(u32, Rect, bool)> {
         CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut n);
         ids[..n as usize]
             .iter()
+            .filter(|&&id| !is_agent_display(id))
             .map(|&id| {
                 let b = CGDisplayBounds(id);
                 (id, Rect { x: b.origin.x, y: b.origin.y, w: b.size.width, h: b.size.height }, CGDisplayIsMain(id) != 0)
@@ -319,6 +333,9 @@ pub fn display_list() -> Vec<(u32, Rect, bool)> {
 
 /// Move a display in the arrangement, like dragging it in System Settings → Displays.
 pub fn move_display(id: u32, x: f64, y: f64) -> Result<(), String> {
+    if is_agent_display(id) {
+        return Err("agent desktops cannot be moved".into());
+    }
     unsafe {
         let mut config: Ref = null_mut();
         if CGBeginDisplayConfiguration(&mut config) != 0 {
@@ -337,18 +354,7 @@ pub fn move_display(id: u32, x: f64, y: f64) -> Result<(), String> {
 }
 
 pub fn displays() -> Vec<Rect> {
-    unsafe {
-        let mut ids = [0u32; 16];
-        let mut n = 0u32;
-        CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut n);
-        ids[..n as usize]
-            .iter()
-            .map(|&id| {
-                let b = CGDisplayBounds(id);
-                Rect { x: b.origin.x, y: b.origin.y, w: b.size.width, h: b.size.height }
-            })
-            .collect()
-    }
+    display_list().into_iter().map(|(_, rect, _)| rect).collect()
 }
 
 pub fn warp(x: f64, y: f64) {
@@ -489,4 +495,17 @@ pub fn idle_ms() -> u64 {
 /// Show a file in Finder.
 pub fn reveal(path: &std::path::Path) {
     let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_ucu_desktops_are_excluded() {
+        assert!(is_ucu_desktop(0x55c1, 0x55c1));
+        assert!(!is_ucu_desktop(0x55c1, 1));
+        assert!(!is_ucu_desktop(1, 0x55c1));
+        assert!(!is_ucu_desktop(0, 0));
+    }
 }

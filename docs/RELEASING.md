@@ -9,16 +9,28 @@ Releases are built on a Mac with a Developer ID certificate, an App Store Connec
 - If the UI changed, re-render the README images (see `docs/media-src/README.md`).
 - Commit on `main` and make sure CI is green.
 
+## Build installers locally
+
+These commands do not create a tag or publish a download.
+
+- `./scripts/package-macos.sh` builds a signed universal app, Homebrew ZIP and signed DMG. Use `--notarize` to submit both the app and DMG to Apple, staple each ticket, and check Gatekeeper. Generate the two background sizes with `swift installer/macos/Background.swift`. The title, arrow and Finder icon positions in `installer/macos/dmg.py` use points.
+- `./scripts/setup-windows.sh --unsigned` builds the standalone Windows installer. It reads the payload paths from Cargo's build messages. Confirm that installing over the previous version preserves pairing and test uninstallation in Windows Settings.
+- For a signed Setup, set `MAGICINPUT_WINDOWS_SIGNER` to the absolute path of an executable that signs and verifies its single file argument in place. Run `./scripts/setup-windows.sh` without flags. The signer must return nonzero on failure. It runs on all three app executables, the NSIS uninstaller and the finished wizard. The Microsoft WebView2 loader keeps its original signature.
+- The included `scripts/sign-windows.sh` uses `osslsigncode` with `MAGICINPUT_WINDOWS_PFX`, `MAGICINPUT_WINDOWS_PASSWORD_FILE`, `MAGICINPUT_WINDOWS_CERT_SHA256` (hex) and `MAGICINPUT_WINDOWS_TIMESTAMP` (RFC 3161 URL). Keep the certificate and password files outside the checkout. A hardware or cloud provider can supply its own signing executable. For a signed release, confirm the expected publisher and run `signtool verify /pa /all /tw` on Setup, each installed executable and the uninstaller. Treat any warning or error as a failed check.
+- Leave `MAGICINPUT_USAGE` unset for normal builds. The optional [daily counter](../usage/README.md) is disabled until separately configured and enabled.
+
 ## 2. Release
 
 ```bash
 ./scripts/release.sh X.Y.Z
 ```
 
+The script requires either a configured Windows signer or an explicit `MAGICINPUT_UNSIGNED_WINDOWS=1` for unsigned distribution. If a signer fails, the release stops. Check that the release notes match the signing choice.
+
 The script runs the tests and builds:
 
 - a universal `MagicInput.app`, signed, notarized and stapled, zipped as `MagicInput-macOS.zip` (the free Homebrew download);
-- `MagicInput.dmg` (artwork in `installer/macos`, regenerate it with `uv run --with pillow python installer/make-art.py`), signed, notarized and stapled;
+- `MagicInput.dmg` (artwork in `installer/macos`), signed, notarized and stapled;
 - `MagicInput-Setup.exe` from `installer/windows/magicinput.nsi`;
 - `SHA256SUMS.txt` for all three.
 

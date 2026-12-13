@@ -7,11 +7,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 
+/// Display details for the panel while reconnecting. Never a live input destination.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LastPeer {
+    pub name: String,
+    pub os: crate::proto::Os,
+    pub bounds: Option<crate::geom::Rect>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Status {
     pub peer: Option<String>,
     pub peer_os: Option<String>,
+    /// Only when disconnected, for this pairing and service session.
+    pub last_peer: Option<LastPeer>,
     /// Effective side of the other computer ("left", ...); `None` = auto.
     pub side: Option<String>,
     pub controlling: bool,
@@ -42,11 +52,13 @@ fn now() -> u64 {
 pub fn publish_loop(core: &crate::core::Core) {
     let mut last = Status::default();
     let mut written = 0u64;
+    let mut usage = crate::usage::Counter::default();
     loop {
         let mut s = core.status();
         s.updated = last.updated;
         let t = now();
-        if s != last || t - written >= 10 {
+        if s != last || t.saturating_sub(written) >= 10 {
+            usage.tick(t, s.peer.is_some());
             s.updated = t;
             if let Ok(text) = toml::to_string(&s) {
                 let _ = std::fs::write(path(), text);

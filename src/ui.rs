@@ -42,15 +42,12 @@ enum UserEvent {
     Tick,
     /// Start-at-login finished changing (it can take a moment, or an admin prompt on Windows).
     LoginChanged,
-    /// A newer version is out.
-    Update(String),
+    UpdateChecked(update::State),
 }
 
 struct Tray {
     _icon: TrayIcon,
-    menu: Menu,
     status: MenuItem,
-    update: Option<MenuItem>,
 }
 
 /// Start the settings window in its own process (at login only the icon, if it's turned on).
@@ -66,7 +63,39 @@ pub fn launch(background: bool) {
     let _ = cmd.spawn();
 }
 
+/// A LaunchAgent pointing to the installer breaks as soon as the disk is ejected.
+#[cfg(target_os = "macos")]
+fn temporary_copy(path: &std::path::Path) -> bool {
+    let volume = path.strip_prefix("/Volumes").ok().and_then(|p| p.iter().next()).and_then(|s| s.to_str());
+    let installer = volume.is_some_and(|name| {
+        name == "MagicInput" || name.strip_prefix("MagicInput ").is_some_and(|n| n.parse::<u32>().is_ok())
+    });
+    (installer && path.ends_with("MagicInput.app/Contents/MacOS/magicinput"))
+        || path.iter().any(|part| part == "AppTranslocation")
+}
+
+#[cfg(target_os = "macos")]
+fn explain_install() {
+    use objc2_app_kit::{NSAlert, NSApplication};
+    use objc2_foundation::NSString;
+    let Some(main) = objc2::MainThreadMarker::new() else { return };
+    let _app = NSApplication::sharedApplication(main);
+    let alert = NSAlert::new(main);
+    alert.setMessageText(&NSString::from_str("Move MagicInput to Applications"));
+    alert.setInformativeText(&NSString::from_str(
+        "Drag MagicInput to the Applications folder, then open it from there so sharing can start when you sign in."
+    ));
+    alert.runModal();
+}
+
 pub fn run(background: bool) {
+    #[cfg(target_os = "macos")]
+    if std::env::current_exe().is_ok_and(|path| temporary_copy(&path)) {
+        if !background {
+            explain_install();
+        }
+        return;
+    }
     // Opened from a new download while another copy is installed: update the installed copy
     // first (Windows asks for administrator rights), then open its window. This comes before
     // the check below so an old window that's still open doesn't take over.
@@ -142,33 +171,6 @@ pub fn run(background: bool) {
             }
         });
     }
-    // Look for a new version when the panel starts, then about once a day while it's kept running
-    // for the icon (by the clock, so sleep doesn't push it back), trying again each hour while
-    // offline. Store installs are updated by the Store.
-    #[cfg(windows)]
-    let store = crate::packaged();
-    #[cfg(not(windows))]
-    let store = false;
-    if cfg.check_updates && !store {
-        let p = proxy.clone();
-        std::thread::spawn(move || {
-            let mut checked = 0;
-            loop {
-                let now = crate::license::now();
-                if now.saturating_sub(checked) >= 24 * 3600
-                    && let Some(found) = update::check()
-                {
-                    checked = now;
-                    if let Some(v) = found
-                        && p.send_event(UserEvent::Update(v)).is_err()
-                    {
-                        return;
-                    }
-                }
-                std::thread::sleep(Duration::from_secs(3600));
-            }
-        });
-    }
 
     // First time on this computer: start the background service right away.
     if !background && !service::installed() {
@@ -178,7 +180,7 @@ pub fn run(background: bool) {
     let mut win: Option<(Window, WebView)> = None;
     let mut tray: Option<Tray> = None;
     let mut login = service::installed();
-    let mut names: Vec<(Rect, String)> = Vec::new();
+    let mut names = MonitorNames::default();
     // Where to attach the panel (the icon), whether it's on screen yet, and when it last closed.
     let mut anchor: Option<tray_icon::Rect> = None;
     let mut shown = false;
@@ -186,18 +188,23 @@ pub fn run(background: bool) {
     // The current panel has finished loading once (so it can be re-shown as is).
     let mut loaded = false;
     let mut closed_at = std::time::Instant::now() - Duration::from_secs(5);
-    // A newer version, if one is out.
-    let mut newer: Option<String> = None;
+    #[cfg(windows)]
+    let store = crate::packaged();
+    #[cfg(not(windows))]
+    let store = false;
+    let mut release = if store { update::State::Store } else { update::State::Idle };
+    let mut checked_at = None;
 
     event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
         let mut show = false;
+        let mut manual_check = false;
         // Opened by hand (Spotlight, Finder, the Start menu), not just from the icon.
         let mut opened = false;
         match event {
             Event::NewEvents(StartCause::Init) => {
                 if Config::load().show_tray {
-                    tray = make_tray(&newer);
+                    tray = make_tray();
                 }
                 show = !background;
                 opened = !background;
@@ -230,18 +237,12 @@ pub fn run(background: bool) {
                     tray = None;
                 }
                 "report" => open_url(&update::report_url()),
-                "update" => open_url(update::RELEASES_URL),
                 _ => {}
             },
             Event::UserEvent(UserEvent::LoginChanged) => login = service::installed(),
-            Event::UserEvent(UserEvent::Update(v)) => {
-                if let Some(t) = &mut tray {
-                    show_update(t, &v);
-                }
-                newer = Some(v);
-                if let Some((_, wv)) = &win {
-                    let _ = wv.evaluate_script(&format!("render({})", state(&status::read(), login, &names, &newer)));
-                }
+            Event::UserEvent(UserEvent::UpdateChecked(result)) => {
+                release = result;
+                let _ = proxy.send_event(UserEvent::Tick);
             }
             Event::UserEvent(UserEvent::Tick) => {
                 let st = status::read();
@@ -249,8 +250,13 @@ pub fn run(background: bool) {
                     t.status.set_text(status_line(&st));
                 }
                 if let Some((_, wv)) = &win {
-                    names = monitor_names(target);
-                    let _ = wv.evaluate_script(&format!("render({})", state(&st, login, &names, &newer)));
+                    let next = monitor_names(target);
+                    #[cfg(target_os = "macos")]
+                    if loaded && next.regular != names.regular {
+                        let _ = wv.evaluate_script(&format!("setWallpapers({})", wallpapers()));
+                    }
+                    names = next;
+                    let _ = wv.evaluate_script(&format!("render({})", state(&st, login, &names, &release)));
                 }
             }
             Event::UserEvent(UserEvent::Ipc(msg)) => {
@@ -260,6 +266,12 @@ pub fn run(background: bool) {
                     "side" => save(|c| c.peer_side = v.as_str().and_then(crate::proto::Side::parse)),
                     "swap" => save(|c| c.swap_ctrl_cmd = v.as_bool().unwrap_or(true)),
                     "clipboard" => save(|c| c.clipboard = v.as_bool().unwrap_or(true)),
+                    "show_agent_screens" => save(|c| c.show_agent_screens = v.as_bool().unwrap_or(false)),
+                    "hide_studio_apps" => save(|c| c.hide_studio_apps = v.as_bool().unwrap_or(true)),
+                    "studio_apps" if !store && show_studio_apps(&Config::load()) => {
+                        open_url("https://bullfighterstudio.com/more-projects");
+                    }
+                    "share_usage" if crate::usage::available() => save(|c| c.share_usage = v.as_bool().unwrap_or(false)),
                     "mouse_speed" => save(|c| c.mouse_speed = v.as_f64().unwrap_or(1.0).clamp(0.25, 3.0)),
                     "scroll_speed" => save(|c| c.scroll_speed = v.as_f64().unwrap_or(1.0).clamp(0.25, 3.0)),
                     "new_code" => save(|c| c.code = config::new_code()),
@@ -272,7 +284,7 @@ pub fn run(background: bool) {
                     "tray" => {
                         let on = v.as_bool().unwrap_or(false);
                         save(|c| c.show_tray = on);
-                        tray = if on { make_tray(&newer) } else { None };
+                        tray = if on { make_tray() } else { None };
                     }
                     "login" => set_login(v.as_bool().unwrap_or(true), &proxy),
                     // The page is drawn: size the panel to it, attach it and show it (no flash).
@@ -285,13 +297,17 @@ pub fn run(background: bool) {
                             w.set_focus();
                             shown = true;
                             #[cfg(target_os = "macos")]
-                            {
-                                let own = own_displays(&status::read(), &names);
-                                let _ = wv.evaluate_script(&format!("setWallpapers({})", wallpapers(&own)));
-                            }
+                            let _ = wv.evaluate_script(&format!("setWallpapers({})", wallpapers()));
                             #[cfg(not(target_os = "macos"))]
                             let _ = wv;
                         }
+                    }
+                    "resize" => {
+                        height = v.as_f64().unwrap_or(height);
+                        if shown && let Some((w, _)) = &win {
+                            place(w, anchor, height);
+                        }
+                        return;
                     }
                     "license" => {
                         let key = v.as_str().unwrap_or("").trim().to_string();
@@ -308,16 +324,9 @@ pub fn run(background: bool) {
                     }
                     "buy" => open_url(crate::license::BUY_URL),
                     "report" => open_url(&update::report_url()),
-                    "update" => open_url(update::RELEASES_URL),
-                    // Something on the page changed its height (such as the update notice).
-                    "resize" => {
-                        height = v.as_f64().unwrap_or(height);
-                        if let Some((w, _)) = &win
-                            && shown
-                        {
-                            place(w, anchor, height);
-                        }
-                    }
+                    "check_update" => manual_check = true,
+                    "check_updates" if !store => save(|c| c.check_updates = v.as_bool().unwrap_or(false)),
+                    "update" if matches!(release, update::State::Available(_)) => open_url(update::RELEASES_URL),
                     "close" => {
                         close_panel(&mut win, &mut shown, tray.is_some());
                         closed_at = std::time::Instant::now();
@@ -338,7 +347,7 @@ pub fn run(background: bool) {
                         let side = v["side"].as_str().and_then(Side::parse);
                         let offset = v["offset"].as_f64();
                         let mine: Vec<Rect> = own_displays(&st, &names).into_iter().map(|d| d.0).collect();
-                        let theirs = st.as_ref().and_then(|s| geom::union(&s.peer_screens)).unwrap_or(PLACEHOLDER);
+                        let theirs = peer_bounds(&st);
                         if let (Some(side), Some(offset), false) = (side, offset, mine.is_empty()) {
                             let length = geom::along_extent(&theirs, side).1;
                             save(|c| {
@@ -349,8 +358,8 @@ pub fn run(background: bool) {
                     }
                     _ => {}
                 }
-                if let Some((_, wv)) = &win {
-                    let _ = wv.evaluate_script(&format!("render({})", state(&status::read(), login, &names, &newer)));
+                if !manual_check && let Some((_, wv)) = &win {
+                    let _ = wv.evaluate_script(&format!("render({})", state(&status::read(), login, &names, &release)));
                 }
             }
             // Dropping the window frees the web view entirely.
@@ -365,14 +374,27 @@ pub fn run(background: bool) {
         // Opening MagicInput brings a hidden icon back, until it's hidden again from its menu.
         if opened && tray.is_none() {
             save(|c| c.show_tray = true);
-            tray = make_tray(&newer);
+            tray = make_tray();
+        }
+        // Check only on request or when opening the panel, never on service or tray startup.
+        if show || manual_check {
+            let now = crate::license::now();
+            if release.can_check(manual_check, Config::load().check_updates, checked_at, now) {
+                checked_at = Some(now);
+                release = update::State::Checking;
+                let _ = proxy.send_event(UserEvent::Tick);
+                let p = proxy.clone();
+                std::thread::spawn(move || {
+                    let _ = p.send_event(UserEvent::UpdateChecked(update::check()));
+                });
+            }
         }
         if show {
             match &win {
                 // Kept from last time (icon mode): attach it again and replay the entrance.
                 Some((w, wv)) if loaded && !w.is_visible() => {
                     place(w, anchor, height);
-                    let _ = wv.evaluate_script(&format!("reopen({})", state(&status::read(), login, &names, &newer)));
+                    let _ = wv.evaluate_script(&format!("reopen({})", state(&status::read(), login, &names, &release)));
                     w.set_visible(true);
                     w.set_focus();
                     shown = true;
@@ -479,7 +501,7 @@ fn place(w: &Window, anchor: Option<tray_icon::Rect>, height: f64) {
     w.set_outer_position(LogicalPosition::new(x, y));
 }
 
-fn make_tray(newer: &Option<String>) -> Option<Tray> {
+fn make_tray() -> Option<Tray> {
     let status = MenuItem::new("MagicInput", false, None);
     let menu = Menu::new();
     menu.append_items(&[
@@ -497,32 +519,14 @@ fn make_tray(newer: &Option<String>) -> Option<Tray> {
     let builder = TrayIconBuilder::new().with_icon(load_icon()?);
     let icon = builder
         .with_tooltip("MagicInput")
-        .with_menu(Box::new(menu.clone()))
+        .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()
         .ok()?;
     #[cfg(target_os = "macos")]
     apply_vector_icon(&icon);
     status.set_text(status_line(&status::read()));
-    let mut tray = Tray { _icon: icon, menu, status, update: None };
-    if let Some(v) = newer {
-        show_update(&mut tray, v);
-    }
-    Some(tray)
-}
-
-/// Add "Update to x.y.z…" to the icon's menu, under the status line.
-fn show_update(tray: &mut Tray, version: &str) {
-    let text = format!("Update to {version}…");
-    match &tray.update {
-        Some(item) => item.set_text(text),
-        None => {
-            let item = MenuItem::with_id("update", text, true, None);
-            if tray.menu.insert(&item, 1).is_ok() {
-                tray.update = Some(item);
-            }
-        }
-    }
+    Some(Tray { _icon: icon, status })
 }
 
 fn load_icon() -> Option<Icon> {
@@ -577,12 +581,17 @@ fn decode_icon(png: &[u8]) -> Option<Icon> {
 }
 
 fn status_line(st: &Option<status::Status>) -> String {
-    match st {
-        None => "Not running".into(),
-        Some(s) => match &s.peer {
-            Some(p) => format!("Connected to {p}"),
-            None => "Looking for your other computer…".into(),
-        },
+    let Some(s) = st else { return "Not running".into() };
+    if s.waiting_for_permission {
+        return "Permissions needed".into();
+    }
+    match &s.peer {
+        Some(p) if s.controlling => format!("Controlling {p}"),
+        Some(p) if s.controlled => format!("{p} is in control"),
+        Some(p) if s.keyboard_to_peer => format!("Keyboard typing on {p}"),
+        Some(p) => format!("Connected to {p}"),
+        None if s.last_peer.is_some() => "Offline · Reconnecting…".into(),
+        None => "Searching for a computer…".into(),
     }
 }
 
@@ -617,33 +626,58 @@ fn set_login(enable: bool, proxy: &EventLoopProxy<UserEvent>) {
 /// Size of the other computer's screen when it isn't connected (a 16:10 screen, in points).
 const PLACEHOLDER: Rect = Rect { x: 0.0, y: 0.0, w: 1600.0, h: 1000.0 };
 
+/// Drawing and dragging must use the same dimensions, even during a disconnect.
+fn peer_bounds(st: &Option<status::Status>) -> Rect {
+    st.as_ref()
+        .and_then(|s| geom::union(&s.peer_screens).or_else(|| s.last_peer.as_ref()?.bounds))
+        .unwrap_or(PLACEHOLDER)
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// Display names as macOS shows them ("Built-in", "iPad" for Sidecar, monitor names), in points.
-#[cfg(target_os = "macos")]
-fn monitor_names(_target: &tao::event_loop::EventLoopWindowTarget<UserEvent>) -> Vec<(Rect, String)> {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::NSScreen;
-    let Some(mtm) = MainThreadMarker::new() else { return Vec::new() };
-    let screens = NSScreen::screens(mtm);
-    // Cocoa measures from the bottom of the main screen; the service uses top-left like Quartz.
-    let main_h = screens.firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
-    screens
-        .iter()
-        .map(|s| {
-            let f = s.frame();
-            let r = Rect { x: f.origin.x, y: main_h - f.origin.y - f.size.height, w: f.size.width, h: f.size.height };
-            (r, friendly_name(s.localizedName().to_string()))
-        })
-        .collect()
+#[derive(Default)]
+struct MonitorNames {
+    #[cfg(target_os = "macos")]
+    regular: std::collections::BTreeMap<u32, String>,
+    #[cfg(not(target_os = "macos"))]
+    regular: Vec<(Rect, String)>,
+    agents: Vec<String>,
 }
 
-/// Each display's desktop picture as a small JPEG data URL, keyed by its index in `own` (Mac).
+/// AppKit screens can briefly overlap when a virtual desktop appears. Use the same
+/// Quartz ID for names, wallpapers and positioning, including on macOS before 26.
+#[cfg(target_os = "macos")]
+fn screen_id(screen: &objc2_app_kit::NSScreen) -> Option<u32> {
+    use objc2_foundation::{NSNumber, ns_string};
+    let id = screen.deviceDescription().objectForKey(ns_string!("NSScreenNumber"))?;
+    Some(id.downcast_ref::<NSNumber>()?.unsignedIntValue())
+}
+
+#[cfg(target_os = "macos")]
+fn monitor_names(_target: &tao::event_loop::EventLoopWindowTarget<UserEvent>) -> MonitorNames {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    let mut names = MonitorNames::default();
+    let Some(mtm) = MainThreadMarker::new() else { return names };
+    for screen in NSScreen::screens(mtm).iter() {
+        let Some(id) = screen_id(&screen) else { continue };
+        let name = screen.localizedName().to_string();
+        if platform::is_agent_display(id) {
+            names.agents.push(name);
+        } else {
+            names.regular.insert(id, friendly_name(name));
+        }
+    }
+    names.agents.sort();
+    names
+}
+
+/// Each user display's desktop picture as a small JPEG data URL, keyed by display ID.
 /// Thumbnails are cached, so only the first look at a new wallpaper takes a moment.
 #[cfg(target_os = "macos")]
-fn wallpapers(own: &[(Rect, Option<u32>, bool)]) -> String {
+fn wallpapers() -> String {
     use base64::Engine;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSScreen, NSWorkspace};
@@ -651,15 +685,15 @@ fn wallpapers(own: &[(Rect, Option<u32>, bool)]) -> String {
 
     let Some(mtm) = MainThreadMarker::new() else { return "{}".into() };
     let screens = NSScreen::screens(mtm);
-    let main_h = screens.firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
     let workspace = NSWorkspace::sharedWorkspace();
     let cache = Config::path().with_file_name("wallpapers");
     let _ = std::fs::create_dir_all(&cache);
     let mut out = serde_json::Map::new();
     for screen in screens.iter() {
-        let f = screen.frame();
-        let (x, y) = (f.origin.x, main_h - f.origin.y - f.size.height);
-        let Some(i) = own.iter().position(|d| (d.0.x - x).abs() < 1.0 && (d.0.y - y).abs() < 1.0) else { continue };
+        let Some(id) = screen_id(&screen) else { continue };
+        if platform::is_agent_display(id) {
+            continue;
+        }
         let Some(path) = workspace.desktopImageURLForScreen(&screen).and_then(|u| u.path()).map(|p| p.to_string()) else {
             continue;
         };
@@ -675,7 +709,7 @@ fn wallpapers(own: &[(Rect, Option<u32>, bool)]) -> String {
         }
         if let Ok(bytes) = std::fs::read(&thumb) {
             let url = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
-            out.insert(i.to_string(), Value::String(url));
+            out.insert(id.to_string(), Value::String(url));
         }
     }
     Value::Object(out).to_string()
@@ -683,8 +717,8 @@ fn wallpapers(own: &[(Rect, Option<u32>, bool)]) -> String {
 
 /// Display names, positioned in the same logical units the service reports.
 #[cfg(not(target_os = "macos"))]
-fn monitor_names(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>) -> Vec<(Rect, String)> {
-    target
+fn monitor_names(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>) -> MonitorNames {
+    let regular = target
         .available_monitors()
         .map(|m| {
             // Macs work in points already; Windows positions are in pixels of the system scale.
@@ -693,7 +727,8 @@ fn monitor_names(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>) -> 
             let r = Rect { x: p.x as f64 / k, y: p.y as f64 / k, w: s.width as f64 / k, h: s.height as f64 / k };
             (r, friendly_name(m.name().unwrap_or_default()))
         })
-        .collect()
+        .collect();
+    MonitorNames { regular, agents: Vec::new() }
 }
 
 fn friendly_name(name: String) -> String {
@@ -710,16 +745,17 @@ fn friendly_name(name: String) -> String {
 }
 
 /// The arrangement as seen from this computer, for drawing.
-fn placement_here(c: &Config, mine: &[Rect]) -> Option<Placement> {
-    let l = c.layout.as_ref()?;
-    if l.owner == c.id {
-        return Some(l.placement());
-    }
-    Some(l.placement().mirrored(&geom::union(&l.owner_screens)?, &geom::union(mine)?))
+fn placement_here(c: &Config, mine: &[Rect], st: &Option<status::Status>) -> Option<Placement> {
+    let peer = match st {
+        Some(s) if !s.peer_screens.is_empty() => s.peer_screens.as_slice(),
+        Some(status::Status { last_peer: Some(last), .. }) => last.bounds.as_slice(),
+        _ => &[],
+    };
+    c.layout.as_ref()?.placement_here(&c.id, mine, peer)
 }
 
 /// This computer's displays: rectangle, an id that can be moved (`None` if it can't), main or not.
-fn own_displays(st: &Option<status::Status>, names: &[(Rect, String)]) -> Vec<(Rect, Option<u32>, bool)> {
+fn own_displays(st: &Option<status::Status>, names: &MonitorNames) -> Vec<(Rect, Option<u32>, bool)> {
     #[cfg(target_os = "macos")]
     {
         let _ = (st, names);
@@ -729,7 +765,7 @@ fn own_displays(st: &Option<status::Status>, names: &[(Rect, String)]) -> Vec<(R
     {
         let rs: Vec<Rect> = match st {
             Some(s) if !s.screens.is_empty() => s.screens.clone(),
-            _ => names.iter().map(|n| n.0).collect(),
+            _ => names.regular.iter().map(|n| n.0).collect(),
         };
         rs.into_iter().map(|r| (r, None, r.x == 0.0 && r.y == 0.0)).collect()
     }
@@ -746,7 +782,7 @@ fn move_display(id: u32, x: f64, y: f64) {
     }
     let after: Vec<Rect> = platform::display_list().into_iter().map(|d| d.1).collect();
     let c = Config::load();
-    if let Some(p) = placement_here(&c, &before) {
+    if let Some(p) = placement_here(&c, &before, &status::read()) {
         save(|c| {
             c.layout = Some(Layout { side: p.side, offset: p.offset, length: p.length, owner: c.id.clone(), owner_screens: after });
             c.layout_time = now_ms();
@@ -754,16 +790,23 @@ fn move_display(id: u32, x: f64, y: f64) {
     }
 }
 
-fn state(st: &Option<status::Status>, login: bool, names: &[(Rect, String)], newer: &Option<String>) -> String {
+fn show_studio_apps(c: &Config) -> bool {
+    !c.hide_studio_apps && crate::license::verify(&c.license).is_none()
+}
+
+fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release: &update::State) -> String {
     let c = Config::load();
     let own = own_displays(st, names);
     let mine: Vec<Rect> = own.iter().map(|d| d.0).collect();
-    // Label each screen with the closest display name.
     let screens: Vec<Value> = own
         .iter()
         .map(|(r, id, main)| {
+            #[cfg(target_os = "macos")]
+            let name = id.and_then(|id| names.regular.get(&id)).cloned().unwrap_or_default();
+            #[cfg(not(target_os = "macos"))]
             let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-            let name = names
+            #[cfg(not(target_os = "macos"))]
+            let name = names.regular
                 .iter()
                 .min_by(|a, b| {
                     let d = |q: &Rect| (q.x + q.w / 2.0 - cx).powi(2) + (q.y + q.h / 2.0 - cy).powi(2);
@@ -774,11 +817,16 @@ fn state(st: &Option<status::Status>, login: bool, names: &[(Rect, String)], new
             json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h, "name": name, "id": id, "main": main })
         })
         .collect();
-    let peer = st.as_ref().and_then(|s| geom::union(&s.peer_screens)).unwrap_or(PLACEHOLDER);
-    let placement = placement_here(&c, &mine).map(|p| json!({ "side": format!("{:?}", p.side).to_lowercase(), "offset": p.offset, "length": p.length }));
+    let peer = peer_bounds(st);
+    let placement = placement_here(&c, &mine, st).map(|p| json!({ "side": format!("{:?}", p.side).to_lowercase(), "offset": p.offset, "length": p.length }));
     json!({
         "os": if cfg!(target_os = "macos") { "mac" } else { "windows" },
         "version": env!("CARGO_PKG_VERSION"),
+        "update": release,
+        "check_updates": c.check_updates,
+        "hide_studio_apps": c.hide_studio_apps,
+        "usage_available": crate::usage::available(),
+        "share_usage": c.share_usage,
         "name": c.name,
         "code": c.code,
         "side": c.peer_side.map(|s| format!("{s:?}").to_lowercase()).unwrap_or_else(|| "auto".into()),
@@ -789,16 +837,67 @@ fn state(st: &Option<status::Status>, login: bool, names: &[(Rect, String)], new
         "tray": c.show_tray,
         "login": login,
         "running": st.is_some(),
+        "waiting_for_permission": st.as_ref().is_some_and(|s| s.waiting_for_permission),
+        "status": status_line(st),
         "peer": st.as_ref().and_then(|s| s.peer.clone()),
         "peer_os": st.as_ref().and_then(|s| s.peer_os.clone()),
-        "controlling": st.as_ref().is_some_and(|s| s.controlling),
-        "controlled": st.as_ref().is_some_and(|s| s.controlled),
-        "keyboard_to_peer": st.as_ref().is_some_and(|s| s.keyboard_to_peer),
+        "last_peer": st.as_ref().and_then(|s| s.last_peer.as_ref()),
         "license": crate::license::verify(&c.license).map(|l| l.plan),
         "screens": screens,
+        "agent_screens": names.agents,
+        "show_agent_screens": c.show_agent_screens,
         "peer_size": { "w": peer.w, "h": peer.h },
         "placement": placement,
-        "update": newer,
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::status::{LastPeer, Status};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opening_the_dmg_cannot_install_a_temporary_login_path() {
+        for (root, temporary) in [
+            ("/Applications", false), ("/Volumes/External/Applications", false),
+            ("/Volumes/MagicInput", true), ("/Volumes/MagicInput 1", true),
+            ("/private/var/folders/example/AppTranslocation/abc/d", true)
+        ] {
+            let path = std::path::Path::new(root).join("MagicInput.app/Contents/MacOS/magicinput");
+            assert_eq!(temporary_copy(&path), temporary);
+        }
+    }
+    #[test]
+    fn sidecar_displays_get_the_ipad_preview() {
+        assert_eq!(friendly_name("Sidecar Display".into()), "iPad");
+        assert_eq!(friendly_name("iPad Pro".into()), "iPad");
+        assert_eq!(friendly_name("Studio Display".into()), "Studio Display");
+    }
+
+    #[test]
+    fn service_and_connection_states_are_distinct() {
+        assert_eq!(status_line(&None), "Not running");
+        let waiting = Status { waiting_for_permission: true, ..Default::default() };
+        assert_eq!(status_line(&Some(waiting)), "Permissions needed");
+        let fresh: Status = toml::from_str("updated = 1").unwrap();
+        assert_eq!(status_line(&Some(fresh)), "Searching for a computer…");
+
+        let bounds = Rect { w: 1920.0, h: 1080.0, ..PLACEHOLDER };
+        let last = LastPeer { name: "PC".into(), os: crate::proto::Os::Windows, bounds: Some(bounds) };
+        let offline = Some(Status { last_peer: Some(last), ..Default::default() });
+        assert_eq!(status_line(&offline), "Offline · Reconnecting…");
+        assert_eq!(peer_bounds(&offline), bounds);
+        assert_eq!(peer_bounds(&None), PLACEHOLDER);
+    }
+
+    #[test]
+    fn connected_status_follows_control() {
+        let connected = Status { peer: Some("PC".into()), ..Default::default() };
+        assert_eq!(status_line(&Some(connected.clone())), "Connected to PC");
+        assert_eq!(status_line(&Some(Status { controlling: true, ..connected.clone() })), "Controlling PC");
+        assert_eq!(status_line(&Some(Status { controlled: true, ..connected.clone() })), "PC is in control");
+        assert_eq!(status_line(&Some(Status { keyboard_to_peer: true, ..connected })), "Keyboard typing on PC");
+    }
 }

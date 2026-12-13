@@ -44,9 +44,13 @@ After the handshake both sides exchange `Hello` (name, OS, protocol version, scr
 | `Ping` | Keep-alive every second when idle; a silent link is dropped after 5 s. |
 | `Offer`, `Answer`, `Data`, `Received` | A file AirDropped to the Mac, on a connection of its own (opened with `Offer` instead of a hello, so a big file never holds up the pointer). The PC takes it if the Mac's user is working on the PC, or if the PC was used more recently; the Mac removes its copy after `Received`. Between two Macs files are only offered with `airdrop = "always"`, since each Mac receives AirDrop itself. |
 
-Bursts of movement are merged before sending. On the receiving side, movement that arrives later than usual (Wi-Fi often holds packets) is queued, together with anything behind it, and replayed at double speed, so the pointer glides instead of jumping and clicks still land in the right place.
+Each connection has its own outgoing queue. Its writer merges consecutive moves and releases the encryption lock before writing to the socket. Disconnecting closes that session's queue and clears pending replay so old input cannot cross into a new session.
+
+On-time input is applied immediately. Late movement and the input behind it are replayed in order. The receiver smooths a burst at twice its original speed or faster, scheduling at most 16 ms of delay across the burst. Absolute deadlines keep timer slippage from accumulating across moves.
 
 ## Discovery and security
+
+The dialer wakes when a usable address appears or changes, pairing settings change, or the active connection ends. It spaces rapid attempts by at least 250 ms between scans and falls back to a three-second retry while offline. The five-second timeout for silent links is separate.
 
 - Each computer advertises `_magicinput._tcp` over mDNS with a random id (on a Mac tied to a hashed hardware UUID, so settings copied to another Mac get a new id there), its name and the protocol version (`id`, `n`, `v`); nothing derived from the pairing code. It dials other MagicInput computers with the same protocol version (up to 16) and lets pairing decide whether they belong together. Of two peers, the one with the smaller id dials.
 - Connections run over TCP (port 24842, `TCP_NODELAY`; on macOS marked as interactive traffic for Wi-Fi). Each side first sends `MagicInp` plus its protocol version, so a computer on another version gets a clear "update MagicInput on both computers" error. Then both run symmetric SPAKE2 (Ed25519, identity `magicinput/pake/v<version>`) on the normalized pairing code, with an ML-KEM-768 exchange in the same two messages: the dialer appends a fresh encapsulation key to its SPAKE2 message, and the listener reads it before answering with its SPAKE2 message plus the ciphertext. HKDF-SHA256 of the SPAKE2 key and the ML-KEM shared secret, salted with the transcript so far, becomes the pre-shared key for Noise `NNpsk0_25519_ChaChaPoly_BLAKE2s`, which also takes the transcript as its prologue and carries all further traffic. With different codes the Noise handshake fails.
@@ -55,7 +59,7 @@ Bursts of movement are merged before sending. On the receiving side, movement th
 
 ## Settings panel
 
-A borderless window with system glass (vibrancy on macOS, acrylic on Windows) hosting a small web page (`src/ui.html`). It is shown only once drawn, attaches under the tray icon, closes on click-away or Esc, and is kept hidden for reuse while the icon is on. When it starts, and once a day while it keeps running for the icon, the panel reads which version GitHub's latest-release page redirects to (`curl`, nothing sent about the computer) and offers the download if it's newer; `check_updates = false` turns that off, and Store installs skip it. "Report a problem" (footer and icon menu) opens a GitHub bug report with the MagicInput and system versions filled in. On macOS the menu bar icon is a live vector image composed from SF Symbols; display names and wallpapers come from AppKit, and displays are moved with Core Graphics display configuration.
+A borderless window with system glass (vibrancy on macOS, acrylic on Windows) hosting a small web page (`src/ui.html`). It is shown only once drawn, attaches under the tray icon, closes on click-away or Esc, and is kept hidden for reuse while the icon is on. On macOS the menu bar icon is a live vector image composed from SF Symbols; display names and wallpapers come from AppKit, and displays are moved with Core Graphics display configuration.
 
 ## Footprint
 

@@ -6,8 +6,25 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 ### Added
 
-- **Update notice.** When a newer version is out, the panel says so with a Download button, and the menu bar / tray menu shows "Update to …". The panel asks GitHub for the latest version number when it opens (and once a day while the icon is on); nothing about your computer is sent. Turn it off with `check_updates = false` in the config file. Microsoft Store installs don't check, since the Store updates them.
-- **Report a problem**, in the panel's footer and the icon's menu, opens a GitHub bug report with your MagicInput and system versions filled in.
+- **Report a problem**, next to the pointer-home hint in the panel and in the menu bar / tray menu, opens a GitHub bug report with your MagicInput and system versions filled in. Nothing else (names, pairing code, logs) goes into the link.
+
+## [0.9.0] - 2026-12-13
+
+### Added
+
+- Offline display previews and reconnect status, iPad artwork, and an optional **Agents UCU** row. Private agent screens are always excluded from pointer sharing.
+- **Check for updates** with optional reminders, a dismissible studio link for personal use and a Privacy sheet. Standard builds send no usage counts.
+- A redesigned Mac disk image and an optional Authenticode signing step for the Windows installer.
+
+### Fixed
+
+- Pairing while macOS waits for permissions, including when connecting two Macs. Known Mac peers keep their artwork and shortcuts in Auto and after disconnecting.
+- Faster reconnects, separate input queues per session, restored keyboard focus after handoff and a 16 ms limit on late pointer replay.
+- Avoid registering a Mac login item on the mounted installer. Build Windows Setup with the correct WebView2 loader on newer Rust toolchains.
+
+### Compatibility
+
+- Connects to 0.8.0. Update machines on 0.7.0 or earlier.
 
 ## [0.8.0] - 2026-12-07
 

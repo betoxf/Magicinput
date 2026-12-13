@@ -70,7 +70,6 @@ def render(svg, size, out):
 
 
 assets = ROOT / 'assets'
-(assets / 'app.svg').write_text(APP)
 (assets / 'brand/magicinput-icon.svg').write_text(APP)
 (assets / 'menubar.svg').write_text(MENUBAR)
 (assets / 'tray.svg').write_text(TRAY)

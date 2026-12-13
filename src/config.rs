@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::{Placement, Rect};
+use crate::geom::{self, Placement, Rect};
 use crate::proto::Side;
 
 /// Where the other computer's screen sits, as arranged in the settings window. It's kept in the
@@ -19,8 +19,29 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn placement(&self) -> Placement {
-        Placement { side: self.side, offset: self.offset, length: self.length }
+    /// Resolve both sides against the owner's current displays. Older saved arrangements
+    /// can include an agent desktop which used to be the only screen touching this edge.
+    pub fn placement_here(&self, id: &str, mine: &[Rect], peer: &[Rect]) -> Option<Placement> {
+        let local = self.owner == id;
+        let owner = if local { mine } else if peer.is_empty() { &self.owner_screens } else { peer };
+        let mut p = Placement { side: self.side, offset: self.offset, length: self.length };
+        let touches = |r: &Rect| {
+            let (start, length) = geom::along_extent(r, p.side);
+            p.offset < start + length && p.offset + p.length > start
+        };
+        if !owner.iter().any(touches) {
+            // Keep the saved side and fit the crossing back to the main display, without
+            // overwriting the user's layout when a screen is temporarily unavailable.
+            let main = owner.iter().find(|r| r.contains(0.0, 0.0)).or_else(|| owner.first())?;
+            let (start, length) = geom::along_extent(main, p.side);
+            let end_aligned = start + length - p.length;
+            p.offset = if p.offset < start { start.min(end_aligned) } else { start.max(end_aligned) };
+        }
+        if local {
+            Some(p)
+        } else {
+            Some(p.mirrored(&geom::union(owner)?, &geom::union(mine)?))
+        }
     }
 }
 
@@ -69,6 +90,14 @@ pub struct Config {
     pub clipboard: bool,
     /// Show the icon in the menu bar (Mac) / notification area (Windows).
     pub show_tray: bool,
+    /// List UCU desktops separately in the Mac panel. They never participate in sharing.
+    pub show_agent_screens: bool,
+    /// Check GitHub for releases when opening the panel. Manual checks work either way.
+    pub check_updates: bool,
+    /// Hide the local, dismissible link to other studio apps.
+    pub hide_studio_apps: bool,
+    /// Send a daily platform count when connected, only in builds with a receiver.
+    pub share_usage: bool,
     /// The keyboard follows the last click: after clicking with one computer's own mouse,
     /// the other computer's keyboard types there too (unless this one has its own keyboard).
     pub keyboard_follows_click: bool,
@@ -85,9 +114,6 @@ pub struct Config {
     pub license: String,
     /// When a subscription key was last refreshed (unix seconds).
     pub license_checked: u64,
-    /// The settings panel asks GitHub whether a newer version is out and says so (it sends
-    /// nothing about this computer). `false` turns that off.
-    pub check_updates: bool,
 }
 
 impl Default for Config {
@@ -106,6 +132,10 @@ impl Default for Config {
             scroll_speed: 1.0,
             clipboard: true,
             show_tray: false,
+            show_agent_screens: false,
+            check_updates: false,
+            hide_studio_apps: false,
+            share_usage: false,
             keyboard_follows_click: true,
             has_keyboard: false,
             airdrop: AirDrop::Auto,
@@ -113,7 +143,6 @@ impl Default for Config {
             layout_time: 0,
             license: String::new(),
             license_checked: 0,
-            check_updates: true,
         }
     }
 }
@@ -175,6 +204,7 @@ impl Config {
         }
         let old = std::mem::replace(&mut self.id, new_id());
         self.machine = here;
+        self.share_usage = false;
         // An arrangement made here keeps pointing at this computer.
         if let Some(l) = self.layout.as_mut().filter(|l| l.owner == old) {
             l.owner = self.id.clone();
@@ -255,6 +285,58 @@ fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_consent_is_per_computer_and_studio_dismissal_persists() {
+        let mut cfg: Config = toml::from_str("machine = 'first'").unwrap();
+        assert!(!cfg.share_usage && !cfg.hide_studio_apps);
+        cfg.share_usage = true;
+        cfg.hide_studio_apps = true;
+        let mut back: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert!(back.share_usage && back.hide_studio_apps);
+        back.adopt_machine("second".into());
+        assert!(!back.share_usage && back.hide_studio_apps);
+    }
+
+    #[test]
+    fn automatic_update_checks_are_opt_in() {
+        let mut cfg: Config = toml::from_str("show_tray = true").unwrap();
+        assert!(!cfg.check_updates);
+        cfg.check_updates = true;
+        let back: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert!(back.check_updates);
+    }
+
+    #[test]
+    fn agent_screens_are_hidden_by_default_and_opt_in_persists() {
+        let mut cfg: Config = toml::from_str("show_tray = true").unwrap();
+        assert!(!cfg.show_agent_screens);
+        cfg.show_agent_screens = true;
+        let back: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert!(back.show_agent_screens);
+    }
+
+    #[test]
+    fn a_crossing_on_a_removed_desktop_uses_the_real_edge_on_both_computers() {
+        let mac = Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 };
+        let ipad = Rect { x: -1314.0, y: 982.0, w: 1314.0, h: 985.0 };
+        let agent = Rect { x: -1920.0, y: -1200.0, w: 1920.0, h: 1200.0 };
+        let pc = Rect { x: 0.0, y: 0.0, w: 1600.0, h: 1000.0 };
+        let layout = Layout {
+            side: Side::Left, offset: -1200.0, length: pc.h,
+            owner: "mac".into(), owner_screens: vec![mac, agent, ipad],
+        };
+        let here = layout.placement_here("mac", &[mac, ipad], &[pc]).unwrap();
+        assert_eq!(here, Placement { side: Side::Left, offset: -18.0, length: pc.h });
+        assert!(here.contains(0.0) && here.contains(mac.h - 1.0));
+        let there = layout.placement_here("pc", &[pc], &[mac, ipad]).unwrap();
+        assert_eq!(there, here.mirrored(&geom::union(&[mac, ipad]).unwrap(), &pc));
+        assert_eq!(layout.offset, -1200.0, "the saved arrangement stays intact");
+
+        let pinned = Layout { offset: ipad.y, ..layout };
+        assert_eq!(pinned.placement_here("mac", &[mac, ipad], &[]).unwrap().offset, ipad.y);
+        assert!(pinned.placement_here("mac", &[], &[]).is_none());
+    }
 
     #[test]
     fn layout_survives_save_and_load() {

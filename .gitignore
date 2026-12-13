@@ -1,3 +1,6 @@
 /target
 /dist
 .DS_Store
+
+/usage/wrangler.toml
+/usage/.wrangler/
