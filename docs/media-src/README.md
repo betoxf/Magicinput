@@ -7,7 +7,7 @@ The images in `images/` and `assets/brand/` are rendered from these pages with h
 ```bash
 C="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 r() { "$C" --headless=new --disable-gpu --hide-scrollbars --allow-file-access-from-files \
-  --force-device-scale-factor=2 --window-size=$2 --virtual-time-budget=4000 \
+  --default-background-color=00000000 --force-device-scale-factor=2 --window-size=$2 --virtual-time-budget=4000 \
   --screenshot=$3 "file://$PWD/docs/media-src/$1"; }
 r scene.html 1100,586 images/hero-light.png
 r "scene.html?dark" 1100,586 images/hero-dark.png

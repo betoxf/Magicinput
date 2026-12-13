@@ -18,7 +18,7 @@ You are helping someone share one keyboard and mouse between their **Mac** and t
 | --- | --- | --- |
 | Command | `uname -s` prints `Darwin` | In PowerShell, `$env:OS` prints `Windows_NT` |
 
-Both computers must be on the **same local network** (same Wi-Fi or wired router). MagicInput refuses connections from anywhere else, including VPNs.
+Both computers must be on the **same local subnet**. One can use Wi-Fi and the other Ethernet. Confirm that neither is on an isolated guest network. A VPN connection alone is insufficient.
 
 ## 2. Install
 
@@ -32,12 +32,19 @@ With Homebrew (check with `command -v brew`):
 brew install --cask betoxf/tap/magicinput
 ```
 
-Without Homebrew (the disk image):
+Without Homebrew, use the notarized disk image. Run this in Bash on the Mac.
 
 ```bash
-curl -fsSL -o /tmp/MagicInput.dmg https://github.com/betoxf/Magicinput/releases/latest/download/MagicInput.dmg
-hdiutil attach -nobrowse -quiet -mountpoint /tmp/MagicInput-dmg /tmp/MagicInput.dmg
-ditto /tmp/MagicInput-dmg/MagicInput.app /Applications/MagicInput.app && hdiutil detach -quiet /tmp/MagicInput-dmg
+(
+  set -e
+  work=$(mktemp -d)
+  curl -fsSL -o "$work/MagicInput.dmg" https://github.com/betoxf/Magicinput/releases/latest/download/MagicInput.dmg
+  spctl --assess --type open --context context:primary-signature "$work/MagicInput.dmg"
+  hdiutil attach -readonly -nobrowse -quiet -mountpoint "$work/disk" "$work/MagicInput.dmg"
+  trap 'hdiutil detach -quiet "$work/disk"' EXIT
+  spctl --assess --type execute "$work/disk/MagicInput.app"
+  ditto "$work/disk/MagicInput.app" /Applications/MagicInput.app
+)
 ```
 
 Or build it from source (a few minutes; needs the Xcode Command Line Tools):
@@ -71,15 +78,23 @@ Tell the person: *"In System Settings → Privacy & Security, turn on **MagicInp
 until "$MI" status --json | grep -q '"service": "running"'; do sleep 3; done; echo ready
 ```
 
-### Windows (10 or 11, 64-bit)
+### Windows (10 or 11 on x64, 11 on Arm)
 
-In PowerShell (the setup runs silently with `/S`):
+The standalone EXE is unsigned. Check its hash against the release before requesting elevation. The person must approve the Windows prompt. Setup runs silently with `/S`.
 
 ```powershell
-$setup = "$env:TEMP\MagicInput-Setup.exe"
-Invoke-WebRequest https://github.com/betoxf/Magicinput/releases/latest/download/MagicInput-Setup.exe -OutFile $setup
-Unblock-File $setup
-Start-Process $setup -ArgumentList /S -Verb RunAs -Wait
+$base = 'https://github.com/betoxf/Magicinput/releases/latest/download'
+$work = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString())) -ErrorAction Stop
+$setup = Join-Path $work.FullName 'MagicInput-Setup.exe'
+$sums = Join-Path $work.FullName 'SHA256SUMS.txt'
+Invoke-WebRequest "$base/MagicInput-Setup.exe" -UseBasicParsing -OutFile $setup -ErrorAction Stop
+Invoke-WebRequest "$base/SHA256SUMS.txt" -UseBasicParsing -OutFile $sums -ErrorAction Stop
+$hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256 -ErrorAction Stop).Hash
+if ((Get-Content -LiteralPath $sums -ErrorAction Stop) -notcontains "$hash  MagicInput-Setup.exe") {
+    throw 'Setup does not match the release checksum. Stop and download the release again.'
+}
+$install = Start-Process -FilePath $setup -ArgumentList /S -Verb RunAs -Wait -PassThru -ErrorAction Stop
+if ($install.ExitCode -ne 0) { throw "Setup failed with exit code $($install.ExitCode)" }
 $MI = "$env:LOCALAPPDATA\Programs\magicinput\magicinput.exe"
 & $MI status
 ```
@@ -110,7 +125,7 @@ The output looks like this:
 
 | `role` | Meaning | What to do |
 | --- | --- | --- |
-| `first` | No other computer running MagicInput was found. | Give the person this computer's `pairing_code` and tell them to install MagicInput on the other computer (they can paste the prompt from the README into an assistant there). On the other computer, pairing is `magicinput pair <this code>`. |
+| `first` | No other computer running MagicInput was found. | Have the person open MagicInput on the other computer and enter this computer's pairing code. |
 | `second` | Another computer runs MagicInput (`nearby`) but isn't connected. Whether it uses the same code is only known once they connect. | Get that computer's code and pair this one with it (below). |
 | `paired` | Already connected (`connected_to`). | Skip to step 5. |
 
@@ -172,7 +187,7 @@ If the person tells you where the other screen is, you can pin it without the pa
 | --- | --- |
 | `service: "waiting_for_permission"` (Mac) | The person still needs to turn on MagicInput under Accessibility **and** Input Monitoring (step 2). |
 | `service: "not_running"` | Run `install` again. On Windows check the task: `schtasks /query /tn magicinput`. |
-| `nearby` is empty on **both** computers | They're on different networks, or the network blocks discovery. Find the other computer's IP address and point this one at it: `magicinput peer 192.168.1.20`. |
+| `nearby` is empty on **both** computers | Confirm both computers share a local subnet. If they do and discovery is blocked, use `magicinput peer <other-local-address>`. A fixed address cannot cross subnets. |
 | `nearby` shows the other computer, both show the same `pairing_code`, but `connected_to` stays empty after half a minute | Usually the Windows firewall. In PowerShell run `Get-NetConnectionProfile`; if the network is `Public`, MagicInput's rule (private networks) doesn't apply. Ask the person before changing it: `Set-NetConnectionProfile -InterfaceAlias "<name>" -NetworkCategory Private`. |
 | `nearby` shows the other computer and the two `pairing_code`s differ | Pair again (step 4) using the other computer's code. |
 | `nearby` shows `compatible: false` | The other computer runs a different version of MagicInput: update MagicInput on both computers. |
@@ -180,7 +195,7 @@ If the person tells you where the other screen is, you can pin it without the pa
 | Can't click into some Windows apps | Apps running as administrator need MagicInput to have admin rights too; the installer sets that up. Reinstall with the admin prompt accepted. |
 | Two Macs: the pointer jumps to the other Mac through Universal Control too, or fights at the edge | On both Macs, turn off Universal Control: System Settings → Displays → Advanced → **Allow your pointer and keyboard to move between any nearby Mac or iPad**. |
 | Two Macs on the same network, but `nearby` is empty on both | The settings may have been copied from one Mac to the other (Migration Assistant or a backup), so both have the same `id` and each ignores the other as itself. On one Mac, delete the `id` and `machine` lines from the config file (`magicinput config` shows where), then run `install` again. Settings copied after this version get a new id by themselves. |
-| Pointer stutters over Wi-Fi | See the Tips section of the README (5 GHz channel 149). |
+| Pointer stutters over Wi-Fi | Compare with Ethernet on the same local network to isolate wireless delays. |
 
 The service log is `~/Library/Application Support/magicinput/magicinput.log` on the Mac and `%APPDATA%\magicinput\config\magicinput.log` on Windows.
 

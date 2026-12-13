@@ -15,7 +15,7 @@ MagicInput is source-available under the [PolyForm Noncommercial License](LICENS
 ## Local setup
 
 ```bash
-git clone https://github.com/betoxf/Magicinput.git
+git clone https://github.com/betoxf/Magicinput.git magicinput
 cd magicinput
 cargo test
 ```
