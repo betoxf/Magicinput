@@ -27,6 +27,8 @@ const CONTROLLED: u8 = 2;
 const MAX_CLIPBOARD: usize = 60_000;
 /// Movement arriving later than this (beyond the usual network delay) is replayed as a glide.
 const LATE_MS: f64 = 12.0;
+/// Spend at most about one 60 Hz frame smoothing a backlog, including timer overshoot.
+const REPLAY_BUDGET: Duration = Duration::from_millis(16);
 /// Movement (points) of this computer's own mouse, within half a second, that takes control
 /// back while the other computer is driving it (and brings this computer's keyboard back).
 const TAKE_OVER_MOTION: f64 = 24.0;
@@ -55,6 +57,8 @@ pub struct Peer {
 }
 
 struct State {
+    /// Each connection owns its queue. Old input cannot spill into the next session.
+    out: Option<Sender<Msg>>,
     peer: Option<Peer>,
     last_peer: Option<crate::status::LastPeer>,
     /// Where the other computer sits, from the arrangement (in this computer's units).
@@ -88,11 +92,24 @@ struct State {
     last_clipboard: Option<String>,
 }
 
-/// Input from the other computer waiting to be replayed in order.
-struct Replay {
-    items: VecDeque<Msg>,
-    /// The replay thread is applying an item right now.
-    busy: bool,
+impl State {
+    fn send(&self, msg: Msg) {
+        if let Some(tx) = &self.out {
+            let _ = tx.send(msg);
+        }
+    }
+}
+
+/// Spread a late burst across the remaining time. Never insert a pause before a click or key.
+fn replay_gap(msg: &Msg, pending: &VecDeque<Msg>, remaining: Duration) -> Duration {
+    match (msg, pending.front()) {
+        (Msg::Move { t, .. }, Some(Msg::Move { t: next, .. })) => {
+            Duration::from_micros(next.saturating_sub(*t) / 2)
+                .min(Duration::from_millis(8))
+                .min(remaining / pending.len() as u32)
+        }
+        _ => Duration::ZERO,
+    }
 }
 
 /// Tracks the usual delay of movement messages, to tell when some arrive late.
@@ -105,27 +122,26 @@ struct Delay {
 pub struct Core {
     cfg: RwLock<Config>,
     mode: AtomicU8,
-    out: Sender<Msg>,
     st: Mutex<State>,
     start: Instant,
     delay: Mutex<Delay>,
-    replay: Mutex<Replay>,
+    replay: Mutex<VecDeque<Msg>>,
     replay_cv: Condvar,
 }
 
 impl Core {
-    pub fn new(cfg: Config, out: Sender<Msg>) -> Core {
+    pub fn new(cfg: Config) -> Core {
         let long_ago = Instant::now() - Duration::from_secs(60);
         let layout_seen = cfg.layout_time;
         Core {
             cfg: RwLock::new(cfg),
             mode: AtomicU8::new(LOCAL),
-            out,
             start: Instant::now(),
             delay: Mutex::new(Delay { min_cur: i64::MAX, min_prev: i64::MAX, window_start: Instant::now() }),
-            replay: Mutex::new(Replay { items: VecDeque::new(), busy: false }),
+            replay: Mutex::new(VecDeque::new()),
             replay_cv: Condvar::new(),
             st: Mutex::new(State {
+                out: None,
                 peer: None,
                 last_peer: None,
                 placement: None,
@@ -175,10 +191,6 @@ impl Core {
         self.st.lock().unwrap().peer.as_ref().map(|p| p.os)
     }
 
-    fn send(&self, m: Msg) {
-        let _ = self.out.send(m);
-    }
-
     /// Called from the platform's input hook. Returns true if the event must be swallowed.
     pub fn on_local_input(&self, ev: LocalEvent) -> bool {
         let mut st = self.st.lock().unwrap();
@@ -192,10 +204,10 @@ impl Core {
                     LocalEvent::Move { dx, dy, .. } => {
                         let s = platform::pointer_scale();
                         let t = self.start.elapsed().as_micros() as u64;
-                        self.send(Msg::Move { dx: dx / s, dy: dy / s, t })
+                        st.send(Msg::Move { dx: dx / s, dy: dy / s, t })
                     }
-                    LocalEvent::Button { button, down } => self.send(Msg::Button { button, down }),
-                    LocalEvent::Wheel { dx, dy } => self.send(Msg::Wheel { dx, dy }),
+                    LocalEvent::Button { button, down } => st.send(Msg::Button { button, down }),
+                    LocalEvent::Wheel { dx, dy } => st.send(Msg::Wheel { dx, dy }),
                     LocalEvent::Key { hid, down } => {
                         if down {
                             st.forwarded_keys.insert(hid);
@@ -211,13 +223,13 @@ impl Core {
                         {
                             info!("Escape hotkey: taking control back");
                             for h in std::mem::take(&mut st.forwarded_keys) {
-                                self.send(Msg::Key { hid: h, down: false });
+                                st.send(Msg::Key { hid: h, down: false });
                             }
-                            self.send(Msg::Leave { ratio: 0.5 }); // tells the target to let go
+                            st.send(Msg::Leave { ratio: 0.5 }); // tells the target to let go
                             self.come_home(&mut st, 0.5);
                             return true;
                         }
-                        self.send(Msg::Key { hid, down });
+                        st.send(Msg::Key { hid, down });
                     }
                 }
                 true
@@ -249,7 +261,7 @@ impl Core {
                             self.keyboard_home(&mut st);
                             return true;
                         }
-                        self.send(Msg::Key { hid, down });
+                        st.send(Msg::Key { hid, down });
                         return true;
                     }
                     LocalEvent::Move { x, y, dx, dy } => {
@@ -264,12 +276,12 @@ impl Core {
                             st.push = 0.0;
                             return false;
                         }
-                        let ds = self.displays(&mut st);
+                        self.refresh_displays(&mut st);
+                        let ds = &st.displays;
                         let placement = st.placement;
-                        let candidates = match (placement, st.side) {
-                            (Some(p), _) => vec![p.side],
-                            (None, Some(s)) => vec![s],
-                            (None, None) => vec![Side::Left, Side::Right],
+                        let candidates: &[Side] = match placement.map(|p| p.side).or(st.side) {
+                            Some(side) => &[side],
+                            None => &[Side::Left, Side::Right],
                         };
                         let outward = |side: Side| match side {
                             Side::Left => -dx,
@@ -284,8 +296,8 @@ impl Core {
                         // With an arrangement, only the stretch of edge that touches the other
                         // computer's screen leads there.
                         let touches = |s: Side| placement.is_none_or(|p| p.contains(geom::along(x, y, s)));
-                        let hit = candidates.into_iter().find(|&s| {
-                            (outward(s) > 0.0 || clamped_push) && geom::at_edge(&ds, x, y, s) && touches(s)
+                        let hit = candidates.iter().copied().find(|&s| {
+                            (outward(s) > 0.0 || clamped_push) && geom::at_edge(ds, x, y, s) && touches(s)
                         });
                         let Some(side) = hit else {
                             st.push = 0.0;
@@ -297,7 +309,7 @@ impl Core {
                         }
                         let ratio = match placement {
                             Some(p) => ((geom::along(x, y, side) - p.offset) / p.length).clamp(0.0, 1.0),
-                            None => geom::ratio_on_side(&ds, x, y, side),
+                            None => geom::ratio_on_side(&st.displays, x, y, side),
                         };
                         self.mode.store(REMOTE, Ordering::SeqCst);
                         st.push = 0.0;
@@ -309,11 +321,12 @@ impl Core {
                         st.last_switch = Instant::now();
                         st.forwarded_keys.clear();
                         platform::grab_begin();
-                        self.send(Msg::Enter { ratio, side });
+                        st.send(Msg::Enter { ratio, side });
                         let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
                         info!("→ controlling {name} (via the {} edge)", format!("{side:?}").to_lowercase());
+                        let out = st.out.clone();
                         drop(st);
-                        self.share_clipboard();
+                        self.share_clipboard(out);
                         return true;
                     }
                     _ => {}
@@ -334,13 +347,13 @@ impl Core {
                     _ => false,
                 };
                 if take_over {
-                    let ds = self.displays(&mut st);
-                    let ratio = geom::ratio_on_side(&ds, st.cur.0, st.cur.1, st.active_side);
+                    self.refresh_displays(&mut st);
+                    let ratio = geom::ratio_on_side(&st.displays, st.cur.0, st.cur.1, st.active_side);
                     self.release_injected(&mut st);
                     self.mode.store(LOCAL, Ordering::SeqCst);
                     st.last_switch = Instant::now();
                     st.local_motion = 0.0;
-                    self.send(Msg::Leave { ratio });
+                    st.send(Msg::Leave { ratio });
                     // Clicking or typing here (not just moving the mouse) also brings the other
                     // computer's keyboard here.
                     if matches!(ev, LocalEvent::Button { .. } | LocalEvent::Key { .. }) {
@@ -348,8 +361,9 @@ impl Core {
                     }
                     let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
                     info!("Using this computer's own mouse/keyboard: taking control back from {name}");
+                    let out = st.out.clone();
                     drop(st);
-                    self.share_clipboard();
+                    self.share_clipboard(out);
                 }
                 // Either way the event goes through as usual.
                 false
@@ -362,7 +376,7 @@ impl Core {
     /// Wi-Fi sometimes holds packets back and then delivers a burst (on Macs, AWDL takes the radio
     /// away for ~85 ms twice a second). Applied at once, a burst makes the pointer jump; instead,
     /// late movement (and anything queued behind it, so clicks land in the right place) is
-    /// replayed by `replay_loop` at double speed. On-time input is applied immediately.
+    /// replayed by `replay_loop` at double speed or faster. On-time input is applied immediately.
     pub fn on_remote(&self, msg: Msg) {
         if matches!(msg, Msg::Move { .. } | Msg::Button { .. } | Msg::Wheel { .. } | Msg::Key { .. }) {
             let late = match &msg {
@@ -370,11 +384,16 @@ impl Core {
                 _ => false,
             };
             let mut q = self.replay.lock().unwrap();
-            if late || q.busy || !q.items.is_empty() {
-                q.items.push_back(msg);
-                self.replay_cv.notify_one();
+            if late || !q.is_empty() {
+                q.push_back(msg);
+                if q.len() == 1 {
+                    self.replay_cv.notify_one();
+                }
                 return;
             }
+        } else if matches!(msg, Msg::Enter { .. } | Msg::Leave { .. }) {
+            // A new crossing or the escape hotkey ends the previous input stream.
+            self.replay.lock().unwrap().clear();
         }
         self.apply(msg);
     }
@@ -394,31 +413,23 @@ impl Core {
         (d - base) as f64 / 1000.0
     }
 
-    /// Replays late input in order: movement at double its original pace, everything else at once.
+    /// Absolute deadlines avoid adding scheduler delay to every movement in a burst.
     pub fn replay_loop(&self) {
+        let mut q = self.replay.lock().unwrap();
         loop {
-            let msg = {
-                let mut q = self.replay.lock().unwrap();
-                q.busy = false;
-                while q.items.is_empty() {
-                    q = self.replay_cv.wait(q).unwrap();
-                }
-                q.busy = true;
-                q.items.pop_front().unwrap()
-            };
-            let sent_at = match &msg {
-                Msg::Move { t, .. } => Some(*t),
-                _ => None,
-            };
-            self.apply(msg);
-            if let Some(t) = sent_at {
-                let next = match self.replay.lock().unwrap().items.front() {
-                    Some(Msg::Move { t: t2, .. }) => Some(*t2),
-                    _ => None,
-                };
-                if let Some(t2) = next {
-                    let gap = Duration::from_micros(t2.saturating_sub(t) / 2).min(Duration::from_millis(8));
-                    std::thread::sleep(gap);
+            while q.is_empty() {
+                q = self.replay_cv.wait(q).unwrap();
+            }
+            let mut due = Instant::now();
+            let deadline = due + REPLAY_BUDGET;
+            while let Some(msg) = q.pop_front() {
+                due += replay_gap(&msg, &q, deadline.saturating_duration_since(due));
+                // Finish this item before allowing live input or a disconnect to overtake it.
+                self.apply(msg);
+                if !q.is_empty() && let Some(delay) = due.checked_duration_since(Instant::now()) {
+                    drop(q);
+                    std::thread::sleep(delay);
+                    q = self.replay.lock().unwrap();
                 }
             }
         }
@@ -436,8 +447,8 @@ impl Core {
                 // Leaving their right edge means arriving at our left edge.
                 let side = their_side.opposite();
                 st.active_side = side;
-                let ds = self.displays(&mut st);
-                let p = geom::entry_point(&ds, side, ratio, 1.0);
+                self.refresh_displays(&mut st);
+                let p = geom::entry_point(&st.displays, side, ratio, 1.0);
                 platform::warp(p.0, p.1);
                 st.cur = p;
                 st.last_switch = Instant::now();
@@ -468,28 +479,30 @@ impl Core {
                 let side = st.active_side;
                 let k = self.cfg.read().unwrap().mouse_speed * platform::pointer_scale();
                 let (dx, dy) = (dx * k, dy * k);
-                let ds = self.displays(&mut st);
+                self.refresh_displays(&mut st);
+                let ds = &st.displays;
                 let cur = st.cur;
                 let p = (cur.0 + dx, cur.1 + dy);
                 // Leave only where the screens touch in the arrangement.
                 let touches = st.placement.is_none_or(|pl| pl.side != side || pl.contains(geom::along(cur.0, cur.1, side)));
-                let step = match geom::step(&ds, cur, p, side) {
-                    None if !touches => Some(geom::clamp_near(&ds, cur, p)),
+                let step = match geom::step(ds, cur, p, side) {
+                    None if !touches => Some(geom::clamp_near(ds, cur, p)),
                     s => s,
                 };
                 // Don't hand back mid-drag; the drag would be cut in half.
                 match step {
                     None if st.injected_buttons.is_empty() => {
-                        let ratio = geom::ratio_on_side(&ds, cur.0, cur.1, side);
+                        let ratio = geom::ratio_on_side(ds, cur.0, cur.1, side);
                         self.release_injected(&mut st);
                         self.mode.store(LOCAL, Ordering::SeqCst);
                         st.last_switch = Instant::now();
                         st.local_buttons.clear();
-                        self.send(Msg::Leave { ratio });
+                        st.send(Msg::Leave { ratio });
                         let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
                         info!("→ back to {name}");
+                        let out = st.out.clone();
                         drop(st);
-                        self.share_clipboard();
+                        self.share_clipboard(out);
                     }
                     next => {
                         let next = next.unwrap_or(cur);
@@ -522,7 +535,7 @@ impl Core {
             // MagicInput 0.4 announced its trial status; there's no trial anymore.
             Msg::Access { .. } => {}
             // The other computer was clicked: our keyboard types there now.
-            Msg::Focus if mode == LOCAL => {
+            Msg::Focus if mode == LOCAL && !st.keys_to_peer => {
                 self.release_injected(&mut st);
                 st.keyboard_claimed = false;
                 st.local_motion = 0.0;
@@ -553,10 +566,11 @@ impl Core {
         }
     }
 
-    pub fn on_connect(&self, peer: Peer) {
+    pub fn on_connect(&self, peer: Peer, out: Sender<Msg>) {
         // New peer clock: start the delay baseline over.
         *self.delay.lock().unwrap() = Delay { min_cur: i64::MAX, min_prev: i64::MAX, window_start: Instant::now() };
         let mut st = self.st.lock().unwrap();
+        st.out = Some(out);
         st.side = self.cfg.read().unwrap().peer_side.or(peer.side_hint.map(Side::opposite));
         // Both computers keep the most recent arrangement.
         let (mine, my_time) = {
@@ -567,7 +581,7 @@ impl Core {
             st.layout_synced = peer.layout_time;
             save_layout(peer.layout.clone(), peer.layout_time);
         } else if my_time > peer.layout_time {
-            self.send(Msg::Layout { layout: mine, time: my_time });
+            st.send(Msg::Layout { layout: mine, time: my_time });
         }
         info!("Connected to {} ({:?})", peer.name, peer.os);
         match st.side {
@@ -616,7 +630,7 @@ impl Core {
         if time != st.layout_seen {
             st.layout_seen = time;
             if time != st.layout_synced && st.peer.is_some() {
-                self.send(Msg::Layout { layout, time });
+                st.send(Msg::Layout { layout, time });
             }
         }
         self.update_placement(&mut st);
@@ -656,8 +670,10 @@ impl Core {
     }
 
     pub fn on_disconnect(&self) {
-        self.replay.lock().unwrap().items.clear();
+        self.replay.lock().unwrap().clear();
         let mut st = self.st.lock().unwrap();
+        st.out = None;
+        st.last_clipboard = None;
         st.keys_to_peer = false;
         st.keyboard_claimed = false;
         st.forwarded_keys.clear();
@@ -677,12 +693,12 @@ impl Core {
 
     /// Controller side: stop forwarding and put the cursor back at our edge.
     fn come_home(&self, st: &mut State, ratio: f64) {
-        let ds = self.displays(st);
+        self.refresh_displays(st);
         let p = match st.placement {
             Some(pl) if pl.side == st.active_side => {
-                geom::entry_point_at(&ds, pl.side, pl.offset + ratio * pl.length, 2.0)
+                geom::entry_point_at(&st.displays, pl.side, pl.offset + ratio * pl.length, 2.0)
             }
-            _ => geom::entry_point(&ds, st.active_side, ratio, 2.0),
+            _ => geom::entry_point(&st.displays, st.active_side, ratio, 2.0),
         };
         self.mode.store(LOCAL, Ordering::SeqCst);
         st.last_switch = Instant::now();
@@ -705,9 +721,11 @@ impl Core {
         if st.keys_to_peer {
             self.keyboard_home(st);
         }
-        if !st.keyboard_claimed && !self.cfg.read().unwrap().has_keyboard {
+        // The owner can take its keyboard back without sending a message. Renew the
+        // request on every click here, even if the last one appeared to succeed.
+        if !self.cfg.read().unwrap().has_keyboard {
             st.keyboard_claimed = true;
-            self.send(Msg::Focus);
+            st.send(Msg::Focus);
         }
     }
 
@@ -726,7 +744,7 @@ impl Core {
     /// Stop sending our keyboard to the other computer (releasing any keys held there).
     fn keyboard_home(&self, st: &mut State) {
         for h in std::mem::take(&mut st.forwarded_keys) {
-            self.send(Msg::Key { hid: h, down: false });
+            st.send(Msg::Key { hid: h, down: false });
         }
         st.keys_to_peer = false;
         info!("Keyboard back on this computer");
@@ -741,7 +759,7 @@ impl Core {
         }
     }
 
-    fn displays(&self, st: &mut State) -> Vec<Rect> {
+    fn refresh_displays(&self, st: &mut State) {
         if st.displays.is_empty() || st.displays_at.elapsed() > Duration::from_secs(2) {
             let displays = platform::displays();
             if st.displays != displays {
@@ -750,12 +768,12 @@ impl Core {
             }
             st.displays_at = Instant::now();
         }
-        st.displays.clone()
     }
 
     /// Send our clipboard text to the other computer if it changed. Runs off the input thread
     /// because reading the clipboard can block.
-    fn share_clipboard(&self) {
+    fn share_clipboard(&self, out: Option<Sender<Msg>>) {
+        let Some(out) = out else { return };
         if !self.cfg.read().unwrap().clipboard {
             return;
         }
@@ -767,9 +785,9 @@ impl Core {
                 return;
             }
             let mut st = core.st.lock().unwrap();
-            if st.last_clipboard.as_deref() != Some(text.as_str()) {
+            if st.out.as_ref().is_some_and(|tx| tx.same_channel(&out)) && st.last_clipboard.as_deref() != Some(text.as_str()) {
                 st.last_clipboard = Some(text.clone());
-                core.send(Msg::Clipboard { text });
+                st.send(Msg::Clipboard { text });
             }
         });
     }
@@ -810,9 +828,67 @@ mod tests {
 
     fn connected(has_keyboard: bool) -> (Core, crossbeam_channel::Receiver<Msg>) {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let core = Core::new(Config { has_keyboard, ..Config::default() }, tx);
-        core.on_connect(Peer { name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 });
+        let core = Core::new(Config { has_keyboard, ..Config::default() });
+        core.on_connect(Peer { name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
         (core, rx)
+    }
+
+    #[test]
+    fn movement_has_a_bounded_replay_budget_and_never_delays_a_following_key_or_click() {
+        let movement = |t| Msg::Move { dx: 1.0, dy: 0.0, t };
+        let mut pending: VecDeque<_> = (0..80).map(|i| movement(i * 1000)).collect();
+        let mut budget = REPLAY_BUDGET;
+        while let Some(m) = pending.pop_front() {
+            let gap = replay_gap(&m, &pending, budget);
+            assert!(gap <= Duration::from_micros(500));
+            budget = budget.checked_sub(gap).expect("a burst exceeded the replay budget");
+        }
+        assert!(budget < REPLAY_BUDGET, "preserve the glide");
+        for next in [Msg::Key { hid: 4, down: true }, Msg::Button { button: Button::Left, down: true }, movement(0)] {
+            assert_eq!(replay_gap(&movement(10), &VecDeque::from([next]), REPLAY_BUDGET), Duration::ZERO);
+        }
+        assert_eq!(replay_gap(&movement(0), &VecDeque::from([movement(4_000)]), REPLAY_BUDGET), Duration::from_millis(2));
+    }
+
+    #[test]
+    fn a_new_session_cannot_replay_old_input() {
+        let (core, old) = connected(false);
+        let key = Msg::Key { hid: 4, down: true };
+        core.replay.lock().unwrap().push_back(key.clone());
+        core.on_remote(Msg::Leave { ratio: 0.5 });
+        assert!(core.replay.lock().unwrap().is_empty());
+
+        core.replay.lock().unwrap().push_back(key);
+        core.on_local_input(LocalEvent::Button { button: Button::Left, down: true });
+        core.on_disconnect();
+        assert!(core.replay.lock().unwrap().is_empty());
+        assert_eq!(old.try_recv().unwrap(), Msg::Focus);
+        assert_eq!(old.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
+        let (tx, fresh) = crossbeam_channel::unbounded();
+        core.on_connect(Peer { name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        assert!(fresh.is_empty());
+    }
+
+    #[test]
+    fn keyboard_can_follow_a_second_click_after_its_owner_took_it_back() {
+        let (target, requests) = connected(false);
+        let (owner, forwarded) = connected(true);
+        let click = |core: &Core| {
+            for down in [true, false] {
+                core.on_local_input(LocalEvent::Button { button: Button::Left, down });
+            }
+        };
+        for _ in 0..2 {
+            click(&target);
+            owner.on_remote(requests.try_recv().expect("fresh keyboard request"));
+            for down in [true, false] {
+                assert!(owner.on_local_input(LocalEvent::Key { hid: 4, down }));
+                assert_eq!(forwarded.try_recv().unwrap(), Msg::Key { hid: 4, down });
+            }
+            click(&owner);
+            assert!(!owner.on_local_input(LocalEvent::Key { hid: 4, down: true }));
+            assert!(!owner.on_local_input(LocalEvent::Key { hid: 4, down: false }));
+        }
     }
 
     #[test]
@@ -827,9 +903,9 @@ mod tests {
     #[test]
     fn the_peer_os_is_known_while_connected() {
         let (tx, _rx) = crossbeam_channel::unbounded();
-        let core = Core::new(Config::default(), tx);
+        let core = Core::new(Config::default());
         assert_eq!(core.peer_os(), None);
-        core.on_connect(Peer { name: "Studio".into(), os: Os::Mac, side_hint: None, screens: vec![], layout: None, layout_time: 0 });
+        core.on_connect(Peer { name: "Studio".into(), os: Os::Mac, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
         assert_eq!(core.peer_os(), Some(Os::Mac));
     }
 
@@ -850,7 +926,8 @@ mod tests {
         assert_eq!(core.status().last_peer, offline.last_peer);
 
         let screen = Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 };
-        core.on_connect(Peer { name: "Studio".into(), os: Os::Mac, side_hint: None, screens: vec![screen], layout: None, layout_time: 0 });
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        core.on_connect(Peer { name: "Studio".into(), os: Os::Mac, side_hint: None, screens: vec![screen], layout: None, layout_time: 0 }, tx);
         assert_eq!(core.status().peer.as_deref(), Some("Studio"));
         assert!(core.status().last_peer.is_none());
         core.on_disconnect();

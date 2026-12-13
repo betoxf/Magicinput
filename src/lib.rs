@@ -190,10 +190,9 @@ fn run(mut cfg: Config) {
         exit(&e);
     }
 
-    let (tx, rx) = crossbeam_channel::unbounded();
-    let core = platform::install_core(core::Core::new(cfg.clone(), tx));
+    let core = platform::install_core(core::Core::new(cfg.clone()));
     std::thread::spawn(|| platform::core().replay_loop());
-    let net = match net::start(cfg.clone(), core, rx) {
+    let net = match net::start(cfg.clone(), core) {
         Ok(n) => n,
         Err(e) => exit(&e.to_string()),
     };
