@@ -12,7 +12,7 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
 ./scripts/package-windows.sh
 rm -rf dist/msix dist/MagicInput.msix && mkdir -p dist/msix/Assets
-cp dist/windows/* dist/msix/
+cp dist/windows/{magicinput.exe,magicinputw.exe,magicinput-app.exe,WebView2Loader.dll} dist/msix/
 cp installer/msix/Assets/*.png dist/msix/Assets/
 sed -e "s|{{NAME}}|${MSIX_NAME:-BullfighterStudio.MagicInput.Dev}|" \
     -e "s|{{PUBLISHER}}|${MSIX_PUBLISHER:-CN=BullfighterStudioDev}|" \

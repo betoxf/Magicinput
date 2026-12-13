@@ -1,11 +1,16 @@
-; MagicInput setup for Windows. Built by scripts/release.sh:
-;   makensis -DVERSION=X.Y.Z -DDIST=dist/windows -DOUTFILE=dist/MagicInput-Setup.exe installer/windows/magicinput.nsi
+; Built by scripts/setup-windows.sh.
 ; The setup runs `magicinput.exe install`, the same installer the app uses, so the result is the
 ; same as installing from the zip: %LOCALAPPDATA%\Programs\magicinput, a startup task, a firewall
 ; rule for private networks and a Start menu entry. Silent install: MagicInput-Setup.exe /S
 
 Unicode true
 !include "MUI2.nsh"
+!include "x64.nsh"
+!include "WinVer.nsh"
+
+!ifdef SIGNER
+  !uninstfinalize '"${SIGNER}" "%1"' = 0
+!endif
 
 !define APP "MagicInput"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput"
@@ -34,9 +39,9 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 Bullfighter Studio. PolyForm No
 !define MUI_ABORTWARNING
 
 !define MUI_WELCOMEPAGE_TITLE "Welcome to MagicInput ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "One keyboard and mouse for your Mac and your PC.$\r$\n$\r$\nSetup installs MagicInput for you, starts it now and each time you sign in, and allows it through the Windows firewall on private networks.$\r$\n$\r$\nIf MagicInput is already installed, it's updated and your settings are kept."
+!define MUI_WELCOMEPAGE_TEXT "Use one keyboard and mouse across your PC and Mac.$\r$\n$\r$\nSetup installs MagicInput for you, starts it now and each time you sign in, and allows it through the Windows firewall on private networks.$\r$\n$\r$\nIf MagicInput is already installed, it's updated and your settings are kept."
 !define MUI_FINISHPAGE_TITLE "MagicInput is ready"
-!define MUI_FINISHPAGE_TEXT "MagicInput finds your other computer by itself. Open it on both computers and pair them with the code under the link icon."
+!define MUI_FINISHPAGE_TEXT "Open MagicInput on your Mac and this PC. Keep both on the same network.$\r$\n$\r$\nClick the link icon on your Mac, then enter its code on this PC. Already paired? Your settings are ready."
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Open MagicInput"
 !define MUI_FINISHPAGE_RUN_FUNCTION OpenApp
@@ -52,6 +57,16 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 Bullfighter Studio. PolyForm No
 
 Function .onInit
   SetShellVarContext current
+  ; Windows 10 on Arm can run this 32-bit wizard but cannot run the x64 payload.
+  ${If} ${IsNativeAMD64}
+  ${AndIf} ${AtLeastWin10}
+    Return
+  ${ElseIf} ${IsNativeARM64}
+  ${AndIf} ${AtLeastWin11}
+    Return
+  ${EndIf}
+  MessageBox MB_ICONSTOP "MagicInput needs Windows 10 or later on x64, or Windows 11 or later on Arm64." /SD IDOK
+  Abort
 FunctionEnd
 
 Function un.onInit
@@ -71,7 +86,8 @@ Section "MagicInput"
   Pop $0
   StrCmp $0 "0" installed
     SetOutPath "$TEMP"
-    MessageBox MB_ICONSTOP "MagicInput could not be installed (error $0). Please try again, or contact bullfighterstudio.com/contact." /SD IDOK
+    SetDetailsView show
+    MessageBox MB_ICONSTOP "MagicInput could not be installed (error $0). Close any open copies, then run Setup again. See Details for more information." /SD IDOK
     Abort
   installed:
   SetOutPath "$INSTDIR"

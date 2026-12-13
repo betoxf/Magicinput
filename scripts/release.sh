@@ -12,41 +12,17 @@ grep -q "^version = \"$VERSION\"" Cargo.toml || { echo "Cargo.toml version is no
 [ -f "docs/releases/$TAG.md" ] || { echo "Missing docs/releases/$TAG.md"; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "Working tree not clean"; exit 1; }
 
-cargo test --quiet
-
-# macOS: universal, signed, notarized, stapled.
-UNIVERSAL=1 ./scripts/bundle-mac.sh
-read -r KEY KEY_ID ISSUER < <(python3 - <<'PY'
-import json, os
-e = os.environ
-if e.get("MAGICINPUT_NOTARY_KEY"):
-    print(e["MAGICINPUT_NOTARY_KEY"], e["MAGICINPUT_NOTARY_KEY_ID"], e["MAGICINPUT_NOTARY_ISSUER"])
-else:
-    c = json.load(open(os.path.expanduser("~/.asc/config.json")))
-    print(os.path.expanduser(c["private_key_path"]), c["key_id"], c["issuer_id"])
-PY
-)
-ditto -c -k --keepParent dist/MagicInput.app dist/notarize.zip
-xcrun notarytool submit dist/notarize.zip --key "$KEY" --key-id "$KEY_ID" --issuer "$ISSUER" --wait
-xcrun stapler staple dist/MagicInput.app
-rm dist/notarize.zip
-spctl --assess --type execute --verbose dist/MagicInput.app
-# The zip is the Homebrew download.
-rm -f dist/MagicInput-macOS.zip
-ditto -c -k --keepParent dist/MagicInput.app dist/MagicInput-macOS.zip
-
-# The disk image (drag to Applications), signed, notarized and stapled.
-rm -f dist/MagicInput.dmg
-uv run --quiet --with dmgbuild python -m dmgbuild -s installer/macos/dmg.py -D app=dist/MagicInput.app MagicInput dist/MagicInput.dmg
-IDENTITY=$(codesign -dvv dist/MagicInput.app 2>&1 | sed -n 's/^Authority=\(Developer ID Application.*\)/\1/p' | head -1)
-codesign --force --timestamp --sign "$IDENTITY" dist/MagicInput.dmg
-xcrun notarytool submit dist/MagicInput.dmg --key "$KEY" --key-id "$KEY_ID" --issuer "$ISSUER" --wait
-xcrun stapler staple dist/MagicInput.dmg
-spctl --assess --type open --context context:primary-signature --verbose dist/MagicInput.dmg
-
-# Windows: the setup wizard (NSIS crashes with an empty locale, hence LANG).
-./scripts/package-windows.sh
-LANG=C.UTF-8 makensis -V2 -DVERSION="$VERSION" -DDIST=../../dist/windows -DOUTFILE=../../dist/MagicInput-Setup.exe installer/windows/magicinput.nsi
+# Make unsigned distribution an explicit decision. Never fall back after a signer error.
+windows=""
+if [ "${MAGICINPUT_UNSIGNED_WINDOWS:-0}" = 1 ]; then
+  [ -z "${MAGICINPUT_WINDOWS_SIGNER:-}" ] || { echo "Conflicting Windows signing settings" >&2; exit 1; }
+  windows=--unsigned
+else
+  : "${MAGICINPUT_WINDOWS_SIGNER:?choose a Windows signing executable or explicitly set MAGICINPUT_UNSIGNED_WINDOWS=1}"
+fi
+cargo test --quiet --locked
+./scripts/setup-windows.sh ${windows:+"$windows"}
+./scripts/package-macos.sh --notarize
 
 (cd dist && shasum -a 256 MagicInput.dmg MagicInput-Setup.exe MagicInput-macOS.zip | tee SHA256SUMS.txt)
 
