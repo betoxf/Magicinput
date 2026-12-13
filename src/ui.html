@@ -57,14 +57,15 @@
   .round.on { background: var(--card-hover); color: var(--text); }
   .round svg { width: 15px; height: 15px; }
 
-  .panel { position: relative; }
+  /* Keep offscreen sheets out of the WebView's scroll area when a control gets focus. */
+  .panel { position: relative; overflow: clip; }
   .scrim { position: absolute; inset: 0; border-radius: 16px; background: rgba(0,0,0,.18); opacity: 0; pointer-events: none; transition: opacity .2s; }
   .sheet { position: absolute; left: 8px; right: 8px; bottom: 8px; padding: 12px; border-radius: 16px;
     background: var(--sheet); box-shadow: 0 -6px 30px rgba(0,0,0,.18), inset 0 0 0 .5px var(--edge);
     -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6);
     transform: translateY(calc(100% + 16px)); transition: transform .28s cubic-bezier(.2,.9,.3,1); }
-  .panel.pairing .scrim, .panel.licensing .scrim { opacity: 1; pointer-events: auto; }
-  .panel.pairing #sheet, .panel.licensing #psheet { transform: none; }
+  .panel.pairing .scrim, .panel.licensing .scrim, .panel.updates .scrim { opacity: 1; pointer-events: auto; }
+  .panel.pairing #sheet, .panel.licensing #psheet, .panel.updates #usheet { transform: none; }
   .pdesc { color: var(--muted); font-size: 11.5px; line-height: 1.4; margin-top: 3px; }
   .sheethead { display: flex; justify-content: space-between; align-items: center; padding: 0 2px 10px; }
   .sheethead span { font-size: 13px; font-weight: 650; }
@@ -194,8 +195,11 @@
   input[type=text]:focus { box-shadow: inset 0 0 0 1.5px var(--accent); }
   input[type=text]::placeholder { color: var(--faint); text-transform: none; letter-spacing: 0; font: 400 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
   footer { text-align: center; color: var(--faint); font-size: 10.5px; padding: 10px 0 0; }
-  footer a { color: var(--muted); text-decoration: none; cursor: default; }
-  footer a:hover { color: var(--text); }
+  footer button { color: var(--muted); font: inherit; background: transparent; border: 0; padding: 3px 4px 0; }
+  footer button:hover, footer button.available { color: var(--text); }
+  footer button.available { font-weight: 600; }
+  #checkUpdates { margin: 0; accent-color: var(--accent); }
+  #updateState { font-size: 12px; font-weight: 550; }
 </style>
 </head>
 <body>
@@ -223,7 +227,7 @@
     <div id="arrange"></div>
     <div class="hint" id="sideHint"></div>
     <div id="agentStrip" hidden>
-      <div><strong>UCU desktops</strong>No pointer sharing</div>
+      <div><strong>Agents UCU</strong>No pointer sharing</div>
       <div id="agentList"></div>
     </div>
   </div>
@@ -254,11 +258,14 @@
     </div>
   </div>
 
-  <footer id="escHint"></footer>
+  <footer>
+    <div id="escHint"></div>
+    <button id="plink"></button><span id="updateLink"><span aria-hidden="true"> · </span><button id="updates" title="Check GitHub for new releases">Check for updates</button></span>
+  </footer>
 
   <!-- Pairing, tucked away behind the link button. -->
   <div class="scrim" id="scrim"></div>
-  <div class="sheet" id="sheet">
+  <div class="sheet" id="sheet" inert>
     <div class="sheethead"><span>Pairing</span><button class="x" id="sheetClose" title="Close">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
     <div class="card">
@@ -275,7 +282,7 @@
   </div>
 
   <!-- Licensing (free for personal use, business license key), from the footer. -->
-  <div class="sheet" id="psheet">
+  <div class="sheet" id="psheet" inert>
     <div class="sheethead"><span>MagicInput for business</span><button class="x" id="psheetClose" title="Close">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
     <div class="card">
@@ -289,6 +296,22 @@
       </div>
     </div>
     <div class="sheethint" id="pHint"></div>
+  </div>
+
+  <div class="sheet" id="usheet" inert>
+    <div class="sheethead"><span>MagicInput updates</span><button class="x" id="usheetClose" aria-label="Close updates">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
+    <div class="card">
+      <div class="row">
+        <div class="grow"><div id="updateState" role="status"></div><div class="pdesc" id="installed"></div></div>
+        <button class="btn primary" id="updateAction">Check again</button>
+      </div>
+      <label class="row">
+        <input type="checkbox" id="checkUpdates">
+        <span>Automatically check for updates</span>
+      </label>
+    </div>
+    <div class="sheethint">When enabled, MagicInput checks GitHub as you open the panel. You choose when to download.</div>
   </div>
 </div>
 <script>
@@ -313,13 +336,26 @@
     $(id).onchange = () => send(id, +$(id).value);
   }
   $('newCode').onclick = () => send('new_code');
-  const pairing = on => { $('panel').classList.toggle('pairing', on); $('pairBtn').classList.toggle('on', on); if (on) setTimeout(() => $('pairInput').focus(), 250); };
+  const pairing = on => { $('panel').classList.toggle('pairing', on); $('sheet').inert = !on; $('pairBtn').classList.toggle('on', on); if (on) setTimeout(() => $('pairInput').focus(), 250); };
   $('pairBtn').onclick = () => pairing(!$('panel').classList.contains('pairing'));
-  const licensing = on => { $('panel').classList.toggle('licensing', on); if (on) setTimeout(() => $('licInput').focus(), 250); };
+  const licensing = on => { $('panel').classList.toggle('licensing', on); $('psheet').inert = !on; if (on) setTimeout(() => $('licInput').focus(), 250); };
   $('sheetClose').onclick = () => pairing(false);
   $('psheetClose').onclick = () => licensing(false);
-  $('scrim').onclick = () => { pairing(false); licensing(false); };
+  const updates = on => {
+    $('panel').classList.toggle('updates', on);
+    $('usheet').inert = !on;
+    if (on) setTimeout(() => $('usheetClose').focus({ preventScroll: true }), 300);
+  };
+  $('updates').onclick = () => {
+    updates(true);
+    if (!['available', 'checking'].includes(S.update.state)) send('check_update');
+  };
+  $('updateAction').onclick = () => send(S.update.state === 'available' ? 'update' : 'check_update');
+  $('checkUpdates').onchange = () => send('check_updates', $('checkUpdates').checked);
+  $('usheetClose').onclick = () => updates(false);
+  $('scrim').onclick = () => { pairing(false); licensing(false); updates(false); };
   const PHINT = 'One license covers all your computers.';
+  $('plink').onclick = () => licensing(true);
   $('buy').onclick = () => send('buy');
   $('licInput').oninput = () => { $('activate').disabled = !$('licInput').value.includes('.'); $('pHint').textContent = PHINT; };
   $('activate').onclick = () => send('license', $('licInput').value);
@@ -337,6 +373,7 @@
     if (e.key !== 'Escape') return;
     if ($('panel').classList.contains('pairing')) pairing(false);
     else if ($('panel').classList.contains('licensing')) licensing(false);
+    else if ($('panel').classList.contains('updates')) updates(false);
     else send('close');
   });
 
@@ -486,6 +523,7 @@
     $('panel').classList.remove('in');
     pairing(false);
     licensing(false);
+    updates(false);
     render(s);
     void $('panel').offsetHeight;
     setTimeout(() => $('panel').classList.add('in'), 30);
@@ -541,8 +579,20 @@
     // Licensing (footer link and sheet): free for personal use, a key for businesses.
     const plan = { monthly: 'Monthly', yearly: 'Yearly', lifetime: 'Lifetime' }[s.license] || s.license;
     const label = s.license ? 'Business license' : 'Free for personal use';
-    $('escHint').innerHTML = esc((mac ? '⌃⌥Esc' : 'Ctrl+Alt+Esc') + ' brings the pointer home') + ' · <a id="plink">' + esc(label) + '</a>';
-    $('plink').onclick = () => licensing(true);
+    $('escHint').textContent = (mac ? '⌃⌥Esc' : 'Ctrl+Alt+Esc') + ' brings the pointer home';
+    $('plink').textContent = label;
+    const { state, version } = s.update;
+    const available = state === 'available';
+    $('updateLink').hidden = state === 'store';
+    $('updates').textContent = available ? 'Update to v' + version : 'Check for updates';
+    $('updates').classList.toggle('available', available);
+    $('installed').textContent = 'Installed version ' + s.version;
+    const message = available ? 'Version ' + version + ' is available'
+      : state === 'current' ? 'You’re up to date' : state === 'failed' ? 'Couldn’t check for updates' : 'Checking for updates…';
+    if ($('updateState').textContent !== message) $('updateState').textContent = message;
+    $('updateAction').disabled = state === 'checking' || state === 'idle';
+    $('updateAction').textContent = available ? 'View release ↗' : state === 'failed' ? 'Try again' : 'Check again';
+    $('checkUpdates').checked = !!s.check_updates;
     $('pState').textContent = s.license ? 'Business license · ' + plan : 'Free for personal use';
     $('pDesc').textContent = s.license
       ? 'Active on this computer. Thank you for supporting MagicInput.'

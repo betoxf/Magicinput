@@ -125,7 +125,8 @@ It installs MagicInput, works out whether this is the first or second computer, 
 | Menu bar / tray icon | Opens the panel (click away or press Esc to close). Hide it from its menu; opening MagicInput from Spotlight or the Start menu brings it back. |
 | Offline | The other display dims while MagicInput looks for a connection. Check that both computers are awake and on the same network. MagicInput reconnects automatically. |
 | Displays | Your screens with their wallpapers, and the other computer. Drag the other computer along any edge; drag an iPad or external display to move it. **Auto** goes back to "push past the left or right edge". |
-| Show agents | On a Mac with UCU running, this shows its private desktops in a separate row. They are hidden by default and always excluded from pointer sharing. Sidecar iPads stay in the display map. |
+| Show agents | On a Mac with UCU running, this shows its private desktops in the **Agents UCU** row. They are hidden by default and always excluded from pointer sharing. Sidecar iPads stay in the display map. |
+| Check for updates | Compare your installed version with the latest release on GitHub. Turn on **Automatically check for updates** for a reminder in the panel. **View release** opens the download page. Microsoft Store installations use Store updates. |
 | Clipboard | Share copied text between the computers. |
 | ⌘ as Ctrl | Swap Ctrl and ⌘ between Mac and Windows so shortcuts feel native. |
 | Menu bar | Show or hide the icon. |
@@ -208,7 +209,8 @@ Not yet. MagicInput links two computers: a Mac and a Windows PC, or two Macs (Wi
 ## Privacy and security
 
 - Input, clipboard text and settings travel only between your two computers, encrypted.
-- MagicInput has no servers, no account and no telemetry. With a monthly or yearly license, it fetches a fresh key from bullfighterstudio.com about once a day; that's the only server it talks to.
+- MagicInput needs no account and collects no telemetry. Monthly and yearly licenses refresh from bullfighterstudio.com about once a day.
+- The panel contacts GitHub when you check for updates. Optional automatic checks run when you open the panel, at most once a day while the app stays running. The request includes no pairing code, settings or computer name. Downloads and installation are manual.
 - Nothing is accepted from outside your local network.
 - The macOS permissions (Accessibility, Input Monitoring) are what any keyboard/mouse sharing tool needs to see and send input.
 - The source code is public, so you or your security team can audit exactly what it does, and check the downloads against the published checksums ([how](PRICING.md#check-it-yourself)).

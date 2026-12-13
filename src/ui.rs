@@ -21,7 +21,7 @@ use wry::{WebView, WebViewBuilder};
 use crate::config::{self, Config, Layout};
 use crate::geom::{self, Placement, Rect};
 use crate::proto::Side;
-use crate::{platform, service, status};
+use crate::{platform, service, status, update};
 
 /// Local port a running window listens on, so opening the app again just brings it forward.
 const UI_PORT: u16 = 24843;
@@ -42,6 +42,7 @@ enum UserEvent {
     Tick,
     /// Start-at-login finished changing (it can take a moment, or an admin prompt on Windows).
     LoginChanged,
+    UpdateChecked(update::State),
 }
 
 struct Tray {
@@ -155,10 +156,17 @@ pub fn run(background: bool) {
     // The current panel has finished loading once (so it can be re-shown as is).
     let mut loaded = false;
     let mut closed_at = std::time::Instant::now() - Duration::from_secs(5);
+    #[cfg(windows)]
+    let store = crate::packaged();
+    #[cfg(not(windows))]
+    let store = false;
+    let mut release = if store { update::State::Store } else { update::State::Idle };
+    let mut checked_at = None;
 
     event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
         let mut show = false;
+        let mut manual_check = false;
         // Opened by hand (Spotlight, Finder, the Start menu), not just from the icon.
         let mut opened = false;
         match event {
@@ -199,6 +207,10 @@ pub fn run(background: bool) {
                 _ => {}
             },
             Event::UserEvent(UserEvent::LoginChanged) => login = service::installed(),
+            Event::UserEvent(UserEvent::UpdateChecked(result)) => {
+                release = result;
+                let _ = proxy.send_event(UserEvent::Tick);
+            }
             Event::UserEvent(UserEvent::Tick) => {
                 let st = status::read();
                 if let Some(t) = &tray {
@@ -211,7 +223,7 @@ pub fn run(background: bool) {
                         let _ = wv.evaluate_script(&format!("setWallpapers({})", wallpapers()));
                     }
                     names = next;
-                    let _ = wv.evaluate_script(&format!("render({})", state(&st, login, &names)));
+                    let _ = wv.evaluate_script(&format!("render({})", state(&st, login, &names, &release)));
                 }
             }
             Event::UserEvent(UserEvent::Ipc(msg)) => {
@@ -273,6 +285,9 @@ pub fn run(background: bool) {
                         }
                     }
                     "buy" => open_url(crate::license::BUY_URL),
+                    "check_update" => manual_check = true,
+                    "check_updates" if !store => save(|c| c.check_updates = v.as_bool().unwrap_or(false)),
+                    "update" if matches!(release, update::State::Available(_)) => open_url(update::RELEASES_URL),
                     "close" => {
                         close_panel(&mut win, &mut shown, tray.is_some());
                         closed_at = std::time::Instant::now();
@@ -304,8 +319,8 @@ pub fn run(background: bool) {
                     }
                     _ => {}
                 }
-                if let Some((_, wv)) = &win {
-                    let _ = wv.evaluate_script(&format!("render({})", state(&status::read(), login, &names)));
+                if !manual_check && let Some((_, wv)) = &win {
+                    let _ = wv.evaluate_script(&format!("render({})", state(&status::read(), login, &names, &release)));
                 }
             }
             // Dropping the window frees the web view entirely.
@@ -322,12 +337,25 @@ pub fn run(background: bool) {
             save(|c| c.show_tray = true);
             tray = make_tray();
         }
+        // Check only on request or when opening the panel, never on service or tray startup.
+        if show || manual_check {
+            let now = crate::license::now();
+            if release.can_check(manual_check, Config::load().check_updates, checked_at, now) {
+                checked_at = Some(now);
+                release = update::State::Checking;
+                let _ = proxy.send_event(UserEvent::Tick);
+                let p = proxy.clone();
+                std::thread::spawn(move || {
+                    let _ = p.send_event(UserEvent::UpdateChecked(update::check()));
+                });
+            }
+        }
         if show {
             match &win {
                 // Kept from last time (icon mode): attach it again and replay the entrance.
                 Some((w, wv)) if loaded && !w.is_visible() => {
                     place(w, anchor, height);
-                    let _ = wv.evaluate_script(&format!("reopen({})", state(&status::read(), login, &names)));
+                    let _ = wv.evaluate_script(&format!("reopen({})", state(&status::read(), login, &names, &release)));
                     w.set_visible(true);
                     w.set_focus();
                     shown = true;
@@ -722,7 +750,7 @@ fn move_display(id: u32, x: f64, y: f64) {
     }
 }
 
-fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames) -> String {
+fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release: &update::State) -> String {
     let c = Config::load();
     let own = own_displays(st, names);
     let mine: Vec<Rect> = own.iter().map(|d| d.0).collect();
@@ -750,6 +778,8 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames) -> Stri
     json!({
         "os": if cfg!(target_os = "macos") { "mac" } else { "windows" },
         "version": env!("CARGO_PKG_VERSION"),
+        "update": release,
+        "check_updates": c.check_updates,
         "name": c.name,
         "code": c.code,
         "side": c.peer_side.map(|s| format!("{s:?}").to_lowercase()).unwrap_or_else(|| "auto".into()),

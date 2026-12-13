@@ -92,6 +92,8 @@ pub struct Config {
     pub show_tray: bool,
     /// List UCU desktops separately in the Mac panel. They never participate in sharing.
     pub show_agent_screens: bool,
+    /// Check GitHub for releases when opening the panel. Manual checks work either way.
+    pub check_updates: bool,
     /// The keyboard follows the last click: after clicking with one computer's own mouse,
     /// the other computer's keyboard types there too (unless this one has its own keyboard).
     pub keyboard_follows_click: bool,
@@ -127,6 +129,7 @@ impl Default for Config {
             clipboard: true,
             show_tray: false,
             show_agent_screens: false,
+            check_updates: false,
             keyboard_follows_click: true,
             has_keyboard: false,
             airdrop: AirDrop::Auto,
@@ -275,6 +278,15 @@ fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_update_checks_are_opt_in() {
+        let mut cfg: Config = toml::from_str("show_tray = true").unwrap();
+        assert!(!cfg.check_updates);
+        cfg.check_updates = true;
+        let back: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert!(back.check_updates);
+    }
 
     #[test]
     fn agent_screens_are_hidden_by_default_and_opt_in_persists() {
