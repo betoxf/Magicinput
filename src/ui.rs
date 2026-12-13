@@ -147,7 +147,7 @@ pub fn run(background: bool) {
     let mut win: Option<(Window, WebView)> = None;
     let mut tray: Option<Tray> = None;
     let mut login = service::installed();
-    let mut names: Vec<(Rect, String)> = Vec::new();
+    let mut names = MonitorNames::default();
     // Where to attach the panel (the icon), whether it's on screen yet, and when it last closed.
     let mut anchor: Option<tray_icon::Rect> = None;
     let mut shown = false;
@@ -205,7 +205,12 @@ pub fn run(background: bool) {
                     t.status.set_text(status_line(&st));
                 }
                 if let Some((_, wv)) = &win {
-                    names = monitor_names(target);
+                    let next = monitor_names(target);
+                    #[cfg(target_os = "macos")]
+                    if loaded && next.regular != names.regular {
+                        let _ = wv.evaluate_script(&format!("setWallpapers({})", wallpapers()));
+                    }
+                    names = next;
                     let _ = wv.evaluate_script(&format!("render({})", state(&st, login, &names)));
                 }
             }
@@ -216,6 +221,7 @@ pub fn run(background: bool) {
                     "side" => save(|c| c.peer_side = v.as_str().and_then(crate::proto::Side::parse)),
                     "swap" => save(|c| c.swap_ctrl_cmd = v.as_bool().unwrap_or(true)),
                     "clipboard" => save(|c| c.clipboard = v.as_bool().unwrap_or(true)),
+                    "show_agent_screens" => save(|c| c.show_agent_screens = v.as_bool().unwrap_or(false)),
                     "mouse_speed" => save(|c| c.mouse_speed = v.as_f64().unwrap_or(1.0).clamp(0.25, 3.0)),
                     "scroll_speed" => save(|c| c.scroll_speed = v.as_f64().unwrap_or(1.0).clamp(0.25, 3.0)),
                     "new_code" => save(|c| c.code = config::new_code()),
@@ -241,13 +247,17 @@ pub fn run(background: bool) {
                             w.set_focus();
                             shown = true;
                             #[cfg(target_os = "macos")]
-                            {
-                                let own = own_displays(&status::read(), &names);
-                                let _ = wv.evaluate_script(&format!("setWallpapers({})", wallpapers(&own)));
-                            }
+                            let _ = wv.evaluate_script(&format!("setWallpapers({})", wallpapers()));
                             #[cfg(not(target_os = "macos"))]
                             let _ = wv;
                         }
+                    }
+                    "resize" => {
+                        height = v.as_f64().unwrap_or(height);
+                        if shown && let Some((w, _)) = &win {
+                            place(w, anchor, height);
+                        }
+                        return;
                     }
                     "license" => {
                         let key = v.as_str().unwrap_or("").trim().to_string();
@@ -559,29 +569,47 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// Display names as macOS shows them ("Built-in", "iPad" for Sidecar, monitor names), in points.
-#[cfg(target_os = "macos")]
-fn monitor_names(_target: &tao::event_loop::EventLoopWindowTarget<UserEvent>) -> Vec<(Rect, String)> {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::NSScreen;
-    let Some(mtm) = MainThreadMarker::new() else { return Vec::new() };
-    let screens = NSScreen::screens(mtm);
-    // Cocoa measures from the bottom of the main screen; the service uses top-left like Quartz.
-    let main_h = screens.firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
-    screens
-        .iter()
-        .map(|s| {
-            let f = s.frame();
-            let r = Rect { x: f.origin.x, y: main_h - f.origin.y - f.size.height, w: f.size.width, h: f.size.height };
-            (r, friendly_name(s.localizedName().to_string()))
-        })
-        .collect()
+#[derive(Default)]
+struct MonitorNames {
+    #[cfg(target_os = "macos")]
+    regular: std::collections::BTreeMap<u32, String>,
+    #[cfg(not(target_os = "macos"))]
+    regular: Vec<(Rect, String)>,
+    agents: Vec<String>,
 }
 
-/// Each display's desktop picture as a small JPEG data URL, keyed by its index in `own` (Mac).
+/// AppKit screens can briefly overlap when a virtual desktop appears. Use the same
+/// Quartz ID for names, wallpapers and positioning, including on macOS before 26.
+#[cfg(target_os = "macos")]
+fn screen_id(screen: &objc2_app_kit::NSScreen) -> Option<u32> {
+    use objc2_foundation::{NSNumber, ns_string};
+    let id = screen.deviceDescription().objectForKey(ns_string!("NSScreenNumber"))?;
+    Some(id.downcast_ref::<NSNumber>()?.unsignedIntValue())
+}
+
+#[cfg(target_os = "macos")]
+fn monitor_names(_target: &tao::event_loop::EventLoopWindowTarget<UserEvent>) -> MonitorNames {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    let mut names = MonitorNames::default();
+    let Some(mtm) = MainThreadMarker::new() else { return names };
+    for screen in NSScreen::screens(mtm).iter() {
+        let Some(id) = screen_id(&screen) else { continue };
+        let name = screen.localizedName().to_string();
+        if platform::is_agent_display(id) {
+            names.agents.push(name);
+        } else {
+            names.regular.insert(id, friendly_name(name));
+        }
+    }
+    names.agents.sort();
+    names
+}
+
+/// Each user display's desktop picture as a small JPEG data URL, keyed by display ID.
 /// Thumbnails are cached, so only the first look at a new wallpaper takes a moment.
 #[cfg(target_os = "macos")]
-fn wallpapers(own: &[(Rect, Option<u32>, bool)]) -> String {
+fn wallpapers() -> String {
     use base64::Engine;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSScreen, NSWorkspace};
@@ -589,15 +617,15 @@ fn wallpapers(own: &[(Rect, Option<u32>, bool)]) -> String {
 
     let Some(mtm) = MainThreadMarker::new() else { return "{}".into() };
     let screens = NSScreen::screens(mtm);
-    let main_h = screens.firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
     let workspace = NSWorkspace::sharedWorkspace();
     let cache = Config::path().with_file_name("wallpapers");
     let _ = std::fs::create_dir_all(&cache);
     let mut out = serde_json::Map::new();
     for screen in screens.iter() {
-        let f = screen.frame();
-        let (x, y) = (f.origin.x, main_h - f.origin.y - f.size.height);
-        let Some(i) = own.iter().position(|d| (d.0.x - x).abs() < 1.0 && (d.0.y - y).abs() < 1.0) else { continue };
+        let Some(id) = screen_id(&screen) else { continue };
+        if platform::is_agent_display(id) {
+            continue;
+        }
         let Some(path) = workspace.desktopImageURLForScreen(&screen).and_then(|u| u.path()).map(|p| p.to_string()) else {
             continue;
         };
@@ -613,7 +641,7 @@ fn wallpapers(own: &[(Rect, Option<u32>, bool)]) -> String {
         }
         if let Ok(bytes) = std::fs::read(&thumb) {
             let url = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
-            out.insert(i.to_string(), Value::String(url));
+            out.insert(id.to_string(), Value::String(url));
         }
     }
     Value::Object(out).to_string()
@@ -621,8 +649,8 @@ fn wallpapers(own: &[(Rect, Option<u32>, bool)]) -> String {
 
 /// Display names, positioned in the same logical units the service reports.
 #[cfg(not(target_os = "macos"))]
-fn monitor_names(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>) -> Vec<(Rect, String)> {
-    target
+fn monitor_names(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>) -> MonitorNames {
+    let regular = target
         .available_monitors()
         .map(|m| {
             // Macs work in points already; Windows positions are in pixels of the system scale.
@@ -631,7 +659,8 @@ fn monitor_names(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>) -> 
             let r = Rect { x: p.x as f64 / k, y: p.y as f64 / k, w: s.width as f64 / k, h: s.height as f64 / k };
             (r, friendly_name(m.name().unwrap_or_default()))
         })
-        .collect()
+        .collect();
+    MonitorNames { regular, agents: Vec::new() }
 }
 
 fn friendly_name(name: String) -> String {
@@ -648,16 +677,17 @@ fn friendly_name(name: String) -> String {
 }
 
 /// The arrangement as seen from this computer, for drawing.
-fn placement_here(c: &Config, mine: &[Rect]) -> Option<Placement> {
-    let l = c.layout.as_ref()?;
-    if l.owner == c.id {
-        return Some(l.placement());
-    }
-    Some(l.placement().mirrored(&geom::union(&l.owner_screens)?, &geom::union(mine)?))
+fn placement_here(c: &Config, mine: &[Rect], st: &Option<status::Status>) -> Option<Placement> {
+    let peer = match st {
+        Some(s) if !s.peer_screens.is_empty() => s.peer_screens.as_slice(),
+        Some(status::Status { last_peer: Some(last), .. }) => last.bounds.as_slice(),
+        _ => &[],
+    };
+    c.layout.as_ref()?.placement_here(&c.id, mine, peer)
 }
 
 /// This computer's displays: rectangle, an id that can be moved (`None` if it can't), main or not.
-fn own_displays(st: &Option<status::Status>, names: &[(Rect, String)]) -> Vec<(Rect, Option<u32>, bool)> {
+fn own_displays(st: &Option<status::Status>, names: &MonitorNames) -> Vec<(Rect, Option<u32>, bool)> {
     #[cfg(target_os = "macos")]
     {
         let _ = (st, names);
@@ -667,7 +697,7 @@ fn own_displays(st: &Option<status::Status>, names: &[(Rect, String)]) -> Vec<(R
     {
         let rs: Vec<Rect> = match st {
             Some(s) if !s.screens.is_empty() => s.screens.clone(),
-            _ => names.iter().map(|n| n.0).collect(),
+            _ => names.regular.iter().map(|n| n.0).collect(),
         };
         rs.into_iter().map(|r| (r, None, r.x == 0.0 && r.y == 0.0)).collect()
     }
@@ -684,7 +714,7 @@ fn move_display(id: u32, x: f64, y: f64) {
     }
     let after: Vec<Rect> = platform::display_list().into_iter().map(|d| d.1).collect();
     let c = Config::load();
-    if let Some(p) = placement_here(&c, &before) {
+    if let Some(p) = placement_here(&c, &before, &status::read()) {
         save(|c| {
             c.layout = Some(Layout { side: p.side, offset: p.offset, length: p.length, owner: c.id.clone(), owner_screens: after });
             c.layout_time = now_ms();
@@ -692,16 +722,19 @@ fn move_display(id: u32, x: f64, y: f64) {
     }
 }
 
-fn state(st: &Option<status::Status>, login: bool, names: &[(Rect, String)]) -> String {
+fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames) -> String {
     let c = Config::load();
     let own = own_displays(st, names);
     let mine: Vec<Rect> = own.iter().map(|d| d.0).collect();
-    // Label each screen with the closest display name.
     let screens: Vec<Value> = own
         .iter()
         .map(|(r, id, main)| {
+            #[cfg(target_os = "macos")]
+            let name = id.and_then(|id| names.regular.get(&id)).cloned().unwrap_or_default();
+            #[cfg(not(target_os = "macos"))]
             let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-            let name = names
+            #[cfg(not(target_os = "macos"))]
+            let name = names.regular
                 .iter()
                 .min_by(|a, b| {
                     let d = |q: &Rect| (q.x + q.w / 2.0 - cx).powi(2) + (q.y + q.h / 2.0 - cy).powi(2);
@@ -713,7 +746,7 @@ fn state(st: &Option<status::Status>, login: bool, names: &[(Rect, String)]) -> 
         })
         .collect();
     let peer = peer_bounds(st);
-    let placement = placement_here(&c, &mine).map(|p| json!({ "side": format!("{:?}", p.side).to_lowercase(), "offset": p.offset, "length": p.length }));
+    let placement = placement_here(&c, &mine, st).map(|p| json!({ "side": format!("{:?}", p.side).to_lowercase(), "offset": p.offset, "length": p.length }));
     json!({
         "os": if cfg!(target_os = "macos") { "mac" } else { "windows" },
         "version": env!("CARGO_PKG_VERSION"),
@@ -734,6 +767,8 @@ fn state(st: &Option<status::Status>, login: bool, names: &[(Rect, String)]) -> 
         "last_peer": st.as_ref().and_then(|s| s.last_peer.as_ref()),
         "license": crate::license::verify(&c.license).map(|l| l.plan),
         "screens": screens,
+        "agent_screens": names.agents,
+        "show_agent_screens": c.show_agent_screens,
         "peer_size": { "w": peer.w, "h": peer.h },
         "placement": placement,
     })
@@ -744,6 +779,13 @@ fn state(st: &Option<status::Status>, login: bool, names: &[(Rect, String)]) -> 
 mod tests {
     use super::*;
     use crate::status::{LastPeer, Status};
+
+    #[test]
+    fn sidecar_displays_get_the_ipad_preview() {
+        assert_eq!(friendly_name("Sidecar Display".into()), "iPad");
+        assert_eq!(friendly_name("iPad Pro".into()), "iPad");
+        assert_eq!(friendly_name("Studio Display".into()), "Studio Display");
+    }
 
     #[test]
     fn service_and_connection_states_are_distinct() {

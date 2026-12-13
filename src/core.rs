@@ -626,15 +626,8 @@ impl Core {
     fn update_placement(&self, st: &mut State) {
         let cfg = self.cfg.read().unwrap();
         st.placement = cfg.layout.as_ref().and_then(|l| {
-            let p = l.placement();
-            let p = if l.owner == cfg.id {
-                p
-            } else {
-                // Arranged on the other computer: see it from here.
-                let owner = geom::union(&l.owner_screens)?;
-                let mine = geom::union(&platform::logical_displays())?;
-                p.mirrored(&owner, &mine)
-            };
+            let peer = st.peer.as_ref().map(|p| p.screens.as_slice()).unwrap_or_default();
+            let p = l.placement_here(&cfg.id, &platform::logical_displays(), peer)?;
             Some(p.scaled(platform::pointer_scale()))
         });
         if let Some(p) = st.placement {
@@ -750,7 +743,11 @@ impl Core {
 
     fn displays(&self, st: &mut State) -> Vec<Rect> {
         if st.displays.is_empty() || st.displays_at.elapsed() > Duration::from_secs(2) {
-            st.displays = platform::displays();
+            let displays = platform::displays();
+            if st.displays != displays {
+                st.displays = displays;
+                self.update_placement(st);
+            }
             st.displays_at = Instant::now();
         }
         st.displays.clone()

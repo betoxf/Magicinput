@@ -81,6 +81,16 @@
     background: transparent; color: var(--muted); box-shadow: inset 0 0 0 .5px var(--edge); transition: background .15s, color .15s; }
   .pill:hover { background: var(--card-hover); }
   .pill.on { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+  #agentToggle { margin: 0 8px 0 auto; color: var(--muted); background: transparent; border: 0;
+    border-radius: 6px; font: inherit; font-size: 11px; padding: 1px 5px; }
+  #agentToggle:hover { color: var(--text); background: var(--card-hover); }
+  #agentStrip:not([hidden]) { display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+    border-top: .5px solid var(--edge); color: var(--muted); font-size: 10px; }
+  #agentStrip strong { display: block; color: var(--text); font-weight: 550; font-size: 11px; }
+  #agentList { display: flex; gap: 4px; flex: 1; justify-content: flex-end; }
+  #agentList span { flex: 0 1 30px; height: 19px; border-radius: 4px; display: grid; place-items: center;
+    background: linear-gradient(135deg, #7787ba, #343855); box-shadow: inset 0 0 0 1px var(--screen-edge);
+    color: white; font-weight: 600; }
   .hint { color: var(--muted); font-size: 11px; padding: 0 12px 10px; text-align: center; min-height: 14px; }
 
   #arrange { position: relative; height: 118px; margin: 2px 8px 0; touch-action: none; }
@@ -93,6 +103,21 @@
     background: radial-gradient(circle, rgba(255,255,255,.95) 0 34%, transparent 40%) center / 20% 100% repeat-x, rgba(255,255,255,.4);
     backdrop-filter: blur(4px); }
   .scr.main .dock { display: block; }
+  /* Sidecar doesn't always supply a desktop picture. Give the tablet and its hover icon
+     the same artwork, with a small bezel and home indicator. */
+  .scr.ipad { --tablet: radial-gradient(ellipse at 0% 0%, #ffde82, #ff787a 34%, transparent 35%),
+      radial-gradient(ellipse at 100% 100%, #66f0db, #00a4bf 40%, transparent 41%),
+      linear-gradient(135deg, #af55df, #474fd1 53%, #062664);
+    container-type: size; border-radius: 7px; }
+  .scr.ipad, .ipad-icon { background: var(--tablet) center / cover no-repeat; }
+  .scr.ipad .glass, .ipad-icon { border-radius: inherit; box-shadow: inset 0 0 0 2px #1d1d21; }
+  .scr.ipad .glass::after, .ipad-icon::after { content: ""; position: absolute; bottom: 9%; left: 34%;
+    width: 32%; height: 1.5px; border-radius: 2px; background: white; box-shadow: 0 0 2px rgba(0,0,0,.4); }
+  .ipad-icon { position: relative; width: 16px; height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 1px #1d1d21; }
+  .ipad-icon::after { bottom: 2px; height: 1px; }
+  .ipad-label { position: absolute; inset: 0; display: grid; place-items: center; color: white;
+    text-shadow: 0 1px 3px rgba(0,0,0,.8); font-size: 9px; font-weight: 600; }
+  @container (max-width: 30px) or (max-height: 24px) { .ipad-label { display: none; } }
   [data-os=windows] .scr .bar, [data-os=windows] .scr .dock { display: none; }
   .scr.movable, .peer { cursor: grab; }
   .scr.movable:hover, .peer:hover { box-shadow: 0 0 0 1.5px var(--accent), 0 4px 12px rgba(0,0,0,.22); }
@@ -190,9 +215,17 @@
   </header>
 
   <div class="card">
-    <div class="cardhead"><span>Displays</span><button class="pill" id="auto">Auto</button></div>
+    <div class="cardhead">
+      <span>Displays</span>
+      <button id="agentToggle" aria-controls="agentStrip" aria-expanded="false" hidden>Show agents</button>
+      <button class="pill" id="auto">Auto</button>
+    </div>
     <div id="arrange"></div>
     <div class="hint" id="sideHint"></div>
+    <div id="agentStrip" hidden>
+      <div><strong>UCU desktops</strong>No pointer sharing</div>
+      <div id="agentList"></div>
+    </div>
   </div>
 
   <div class="tiles">
@@ -263,15 +296,16 @@
   const $ = id => document.getElementById(id);
   const ICON = {
     laptop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4.5" y="5" width="15" height="10.5" rx="1.5"/><path d="M2.5 18.5h19" stroke-linecap="round"/></svg>',
-    ipad: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/></svg>',
+    ipad: '<span class="ipad-icon" aria-hidden="true"></span>',
     monitor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12.5" rx="1.5"/><path d="M9 20h6M12 16.5V20" stroke-linecap="round"/></svg>',
     pc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12.5" rx="1.5"/><path d="M8 20h8M12 16.5V20" stroke-linecap="round"/></svg>',
   };
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  let S = null, walls = {}, ready = false;
+  let S = null, walls = {}, ready = false, sentHeight = 0;
 
   $('power').onclick = () => send('login', !S?.login);
   $('auto').onclick = () => send('auto');
+  $('agentToggle').onclick = () => send('show_agent_screens', !S.show_agent_screens);
   for (const id of ['clipboard', 'swap', 'tray']) $(id).onclick = () => { if (S) send(id, !S[id]); };
   const paint = el => el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min) * 100) + '%');
   for (const id of ['mouse_speed', 'scroll_speed']) {
@@ -315,7 +349,12 @@
     return { x: x0, y: y0, w: Math.max(...rs.map(r => r.x + r.w)) - x0, h: Math.max(...rs.map(r => r.y + r.h)) - y0 }; };
   const horiz = side => side === 'left' || side === 'right';
 
-  function besideRect(p, U, size) {
+  function besideRect(p, screens, size) {
+    // In an L-shaped layout, only displays that span this part of the edge can touch it.
+    const touching = screens.filter(r => horiz(p.side)
+      ? r.y < p.offset + p.length && r.y + r.h > p.offset
+      : r.x < p.offset + p.length && r.x + r.w > p.offset);
+    const U = union(touching.length ? touching : screens);
     const along = p.length, across = horiz(p.side) ? size.w * along / size.h : size.h * along / size.w;
     if (p.side === 'right') return { x: U.x + U.w, y: p.offset, w: across, h: along };
     if (p.side === 'left') return { x: U.x - across, y: p.offset, w: across, h: along };
@@ -334,8 +373,8 @@
     const snaps = [];
     for (const r of screens) { const a0 = horiz(side) ? r.y : r.x, alen = horiz(side) ? r.h : r.w;
       snaps.push(a0, a0 + alen - length, a0 + alen / 2 - length / 2); }
-    const tol = ulen * 0.08;
-    for (const sp of snaps) if (Math.abs(sp - offset) < tol) { offset = sp; break; }
+    const nearest = snaps.reduce((a, b) => Math.abs(a - offset) <= Math.abs(b - offset) ? a : b);
+    if (Math.abs(nearest - offset) < ulen * 0.08) offset = nearest;
     return { side, offset, length };
   }
 
@@ -368,7 +407,7 @@
     const screens = S.screens.map((r, i) => drag?.kind === 'screen' && drag.i === i ? { ...r, ...drag.rect } : r);
     const U = union(S.screens), size = S.peer_size;
     const p = drag?.kind === 'peer' ? drag.p : (S.placement || { side: 'right', offset: U.y + U.h / 2 - size.h / 2, length: size.h });
-    const P = besideRect(p, U, size), all = union([...screens, P]);
+    const P = besideRect(p, S.screens, size), all = union([...screens, P]);
     if (!drag || !view) {
       const pad = 0.1, W = area.clientWidth, H = area.clientHeight;
       const ext = { x: all.x - all.w * pad, y: all.y - all.h * pad - all.h * 0.12, w: all.w * (1 + 2 * pad), h: all.h * (1 + 2 * pad + 0.12) };
@@ -378,11 +417,13 @@
     const px = r => `left:${r.x * view.k + view.ox}px;top:${r.y * view.k + view.oy}px;width:${r.w * view.k - 1.5}px;height:${r.h * view.k - 1.5}px`;
     let html = screens.map((r, i) => {
       const movable = r.id != null && !r.main && screens.length > 1;
-      const cls = ['scr', r.main ? 'main' : '', movable ? 'movable' : '', drag?.kind === 'screen' && drag.i === i ? 'dragging' : ''].join(' ');
+      const kind = kindOf(r);
+      const cls = ['scr', kind, r.main ? 'main' : '', movable ? 'movable' : '', drag?.kind === 'screen' && drag.i === i ? 'dragging' : ''].join(' ');
       // Windows has no wallpapers to show here, so its own screens get the Windows look too.
-      const bg = walls[i] ? `;background-image:url('${walls[i]}')` : S.os === 'windows' ? `;background-image:${PEER_ART.Windows}` : '';
-      return `<div class="${cls}" data-i="${i}" style="${px(r)}${bg}"><div class="glass"></div><div class="bar"></div><div class="dock"></div>` +
-        `<div class="bubble">${ICON[kindOf(r)]}${esc(r.name || 'Display')}</div></div>`;
+      const bg = walls[r.id] ? `;${kind === 'ipad' ? '--tablet' : 'background-image'}:url('${walls[r.id]}')` : S.os === 'windows' ? `;background-image:${PEER_ART.Windows}` : '';
+      const detail = kind === 'ipad' ? '<span class="ipad-label">iPad</span>' : '<div class="bar"></div><div class="dock"></div>';
+      return `<div class="${cls}" data-i="${i}" style="${px(r)}${bg}"><div class="glass"></div>${detail}` +
+        `<div class="bubble">${ICON[kind]}${esc(r.name || 'Display')}</div></div>`;
     }).join('');
     const name = S.peer || S.last_peer?.name || (S.os === 'mac' ? 'PC' : 'Mac');
     const placed = S.placement || drag?.kind === 'peer';
@@ -408,7 +449,7 @@
     if (el.id === 'peerBlock') {
       const U = union(S.screens);
       const p = S.placement || { side: 'right', offset: U.y + U.h / 2 - S.peer_size.h / 2, length: S.peer_size.h };
-      const P = besideRect(p, U, S.peer_size);
+      const P = besideRect(p, S.screens, S.peer_size);
       drag = { kind: 'peer', p, gx: w.x - (P.x + P.w / 2), gy: w.y - (P.y + P.h / 2) };
     } else {
       const i = +el.dataset.i, r = S.screens[i];
@@ -433,7 +474,7 @@
     } else {
       const r = S.screens[d.i], others = S.screens.filter((_, j) => j !== d.i);
       const p = placementAt(cx, cy, union(others), others, { w: r.w, h: r.h });
-      const R = besideRect(p, union(others), { w: r.w, h: r.h });
+      const R = besideRect(p, others, { w: r.w, h: r.h });
       S.screens = S.screens.map((s, j) => j === d.i ? { ...s, x: R.x, y: R.y } : s);
       send('move_display', { id: r.id, x: R.x, y: R.y });
     }
@@ -479,6 +520,14 @@
 
     if (!drag) { S = s; view = null; drawArrange(); }
     $('auto').classList.toggle('on', !s.placement);
+    const agents = s.agent_screens || [];
+    const expanded = mac && agents.length > 0 && s.show_agent_screens;
+    $('agentToggle').hidden = !mac || !agents.length;
+    $('agentToggle').textContent = expanded ? 'Hide agents' : 'Show agents';
+    $('agentToggle').setAttribute('aria-expanded', String(expanded));
+    $('agentStrip').hidden = !expanded;
+    $('agentList').innerHTML = expanded ? agents.map((name, i) =>
+      `<span role="img" aria-label="${esc(name)}" title="${esc(name)}">${i + 1}</span>`).join('') : '';
     $('sideHint').textContent = hint;
     for (const id of ['mouse_speed', 'scroll_speed']) {
       if (document.activeElement !== $(id)) { $(id).value = s[id]; $(id + '_v').textContent = (+s[id]).toFixed(2) + '×'; paint($(id)); }
@@ -501,13 +550,14 @@
     $('buy').style.display = s.license ? 'none' : '';
     if (!$('licInput').value) $('pHint').textContent = PHINT + ' v' + s.version;
 
-    // First paint done: tell the app our height so it can attach and show the panel, then fade in.
+    // Keep the full panel visible when the optional agent row appears or disappears.
+    if (sentHeight && $('panel').offsetHeight !== sentHeight) send('resize', sentHeight = $('panel').offsetHeight);
     if (!ready) {
       ready = true;
       // Measure once fonts are in (they change the height). Timers, not animation frames: the
       // window is still hidden, so frames don't run yet.
       document.fonts.ready.then(() => setTimeout(() => {
-        send('ready', $('panel').offsetHeight);
+        send('ready', sentHeight = $('panel').offsetHeight);
         setTimeout(() => $('panel').classList.add('in'), 40);
       }, 0));
     }
