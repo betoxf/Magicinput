@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use log::{debug, info, warn};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use sha2::Sha256;
@@ -43,6 +43,10 @@ const MAX_FOUND: usize = 16;
 const SERVICE: &str = "_magicinput._tcp.local.";
 const MAX_FRAME: usize = 65535;
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// Retry quietly while the other computer is offline. Changes can wake the dialer sooner.
+const RETRY: Duration = Duration::from_secs(3);
+/// Bound reconnect attempts even if a peer repeatedly pairs and immediately disconnects.
+const MIN_DIAL_INTERVAL: Duration = Duration::from_millis(250);
 /// File connections wait longer: saving the end of a big file can take a while.
 const FILE_TIMEOUT: Duration = Duration::from_secs(30);
 // Only Macs send files (AirDrops) for now.
@@ -55,10 +59,10 @@ struct Active {
     peer_id: String,
     /// Id of the computer that dialed; used to break ties when both dial at once.
     dialer_id: String,
-    stream: TcpStream,
-    noise: Arc<Mutex<TransportState>>,
+    stream: Arc<TcpStream>,
 }
 
+#[derive(PartialEq)]
 struct Found {
     host: String,
     port: u16,
@@ -72,6 +76,8 @@ pub struct Net {
     next_gen: AtomicU64,
     /// Peers found via mDNS, by id.
     found: Mutex<HashMap<String, Found>>,
+    /// Multiple changes before the next scan only need one wakeup.
+    wake_dialer: Sender<()>,
     mdns: Mutex<Option<ServiceDaemon>>,
     /// Full name of our current mDNS registration.
     registered: Mutex<Option<String>>,
@@ -82,7 +88,7 @@ pub struct Net {
     pending: AtomicUsize,
 }
 
-pub fn start(cfg: Config, core: &'static Core, out: Receiver<Msg>) -> Res<Arc<Net>> {
+pub fn start(cfg: Config, core: &'static Core) -> Res<Arc<Net>> {
     // Retry briefly: right after a restart the previous copy may still hold the port.
     let mut tries = 0;
     let listener = loop {
@@ -96,18 +102,7 @@ pub fn start(cfg: Config, core: &'static Core, out: Receiver<Msg>) -> Res<Arc<Ne
             Err(e) => return Err(format!("can't listen on port {} (is magicinput already running?): {e}", cfg.port).into()),
         }
     };
-    let net = Arc::new(Net {
-        cfg: RwLock::new(cfg),
-        core,
-        active: Mutex::new(None),
-        next_gen: AtomicU64::new(1),
-        found: Mutex::new(HashMap::new()),
-        mdns: Mutex::new(None),
-        registered: Mutex::new(None),
-        inbound: Mutex::new(Throttle::new(true)),
-        outbound: Mutex::new(Throttle::new(false)),
-        pending: AtomicUsize::new(0),
-    });
+    let (net, changes) = Net::new(cfg, core);
 
     let n = net.clone();
     thread::spawn(move || {
@@ -136,19 +131,34 @@ pub fn start(cfg: Config, core: &'static Core, out: Receiver<Msg>) -> Res<Arc<Ne
         }
     });
 
-    let n = net.clone();
-    thread::spawn(move || n.writer(out));
-
     if let Err(e) = net.clone().discovery() {
         warn!("Auto-discovery unavailable ({e}); set peer_addr with `magicinput peer <ip>`");
     }
 
     let n = net.clone();
-    thread::spawn(move || n.dialer());
+    thread::spawn(move || n.dialer(changes));
     Ok(net)
 }
 
 impl Net {
+    fn new(cfg: Config, core: &'static Core) -> (Arc<Self>, Receiver<()>) {
+        let (wake_dialer, changes) = crossbeam_channel::bounded(1);
+        let net = Arc::new(Net {
+            cfg: RwLock::new(cfg),
+            core,
+            active: Mutex::new(None),
+            next_gen: AtomicU64::new(1),
+            found: Mutex::new(HashMap::new()),
+            wake_dialer,
+            mdns: Mutex::new(None),
+            registered: Mutex::new(None),
+            inbound: Mutex::new(Throttle::new(true)),
+            outbound: Mutex::new(Throttle::new(false)),
+            pending: AtomicUsize::new(0),
+        });
+        (net, changes)
+    }
+
     /// Apply settings changed while running. A new pairing code takes effect right away:
     /// we re-advertise under the new code and drop the current connection.
     pub fn reload(&self, new: Config) {
@@ -164,6 +174,9 @@ impl Net {
                 let _ = a.stream.shutdown(std::net::Shutdown::Both);
             }
             info!("Pairing code changed");
+        }
+        if old.peer_addr != new.peer_addr || old.code != new.code || old.name != new.name {
+            let _ = self.wake_dialer.try_send(());
         }
     }
 
@@ -184,8 +197,9 @@ impl Net {
         Ok(())
     }
 
-    fn dialer(self: Arc<Self>) {
+    fn dialer(self: Arc<Self>, changes: Receiver<()>) {
         loop {
+            let mut next_dial = Instant::now();
             if self.active.lock().unwrap().is_none() {
                 let cfg = self.cfg.read().unwrap().clone();
                 let mut targets: Vec<SocketAddr> = Vec::new();
@@ -212,11 +226,17 @@ impl Net {
                     };
                     targets.extend(addrs.into_iter().filter(|a| a.is_ipv4() && same_lan(a.ip())));
                 }
-                for addr in targets {
+                // The configured address can also appear in discovery. Try it only once.
+                let mut seen = HashSet::new();
+                for addr in targets.into_iter().filter(|a| seen.insert(*a)) {
+                    if self.active.lock().unwrap().is_some() {
+                        break;
+                    }
                     if !self.outbound.lock().unwrap().try_begin(addr.ip(), Instant::now()) {
                         debug!("{addr}: waiting after failed pairing attempts");
                         continue;
                     }
+                    next_dial = Instant::now() + MIN_DIAL_INTERVAL;
                     match TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
                         Ok(s) => match self.clone().establish(s, true) {
                             Ok(()) => break,
@@ -233,7 +253,11 @@ impl Net {
                     }
                 }
             }
-            thread::sleep(Duration::from_secs(3));
+            // A signal sent while establish() was reading the old session is still pending.
+            let _ = changes.recv_timeout(RETRY);
+            if let Some(delay) = next_dial.checked_duration_since(Instant::now()) {
+                thread::sleep(delay);
+            }
         }
     }
 
@@ -267,18 +291,11 @@ impl Net {
                         .map(|ip| SocketAddr::new(ip.into(), s.get_port()))
                         .collect();
                     debug!("Discovered {id} ({}) at {addrs:?}", s.host);
-                    let mut found = self.found.lock().unwrap();
-                    if !found.contains_key(id) && found.len() >= MAX_FOUND {
-                        debug!("Ignoring {id}: too many computers nearby");
-                        continue;
-                    }
-                    let entry = found
-                        .entry(id.to_string())
-                        .or_insert(Found { host: s.host.clone(), port: s.get_port(), addrs: Vec::new() });
-                    entry.host = s.host.clone();
-                    entry.port = s.get_port();
-                    if !addrs.is_empty() {
-                        entry.addrs = addrs;
+                    let peer = Found { host: s.host.clone(), port: s.get_port(), addrs };
+                    if remember(&mut self.found.lock().unwrap(), id, peer)
+                        && self.cfg.read().unwrap().id.as_str() < id
+                    {
+                        let _ = self.wake_dialer.try_send(());
                     }
                 }
             }
@@ -329,6 +346,9 @@ impl Net {
 
         let generation = self.next_gen.fetch_add(1, Ordering::SeqCst);
         let noise = Arc::new(Mutex::new(noise));
+        let addr = stream.peer_addr()?;
+        let writer = Arc::new(stream.try_clone()?);
+        let (tx, rx) = crossbeam_channel::unbounded();
         {
             let mut active = self.active.lock().unwrap();
             let dialer_id = if dialer { cfg.id.clone() } else { id.clone() };
@@ -336,6 +356,7 @@ impl Net {
                 // Keep exactly one connection: the one dialed by the smaller id.
                 if old.peer_id == id && dialer_id < old.dialer_id {
                     let _ = old.stream.shutdown(std::net::Shutdown::Both);
+                    self.core.on_disconnect();
                 } else {
                     return Ok(());
                 }
@@ -344,13 +365,15 @@ impl Net {
                 generation,
                 peer_id: id.clone(),
                 dialer_id,
-                stream: stream.try_clone()?,
-                noise: noise.clone(),
+                stream: writer.clone(),
             });
+            // Keep the socket and input state in sync if two sessions finish at once.
+            info!("Secure connection with {name} ({addr})");
+            self.core.on_connect(Peer { name, os, side_hint: peer_side, screens, layout, layout_time }, tx);
         }
-        info!("Secure connection with {name} ({})", stream.peer_addr()?);
-        self.core.on_connect(Peer { name, os, side_hint: peer_side, screens, layout, layout_time });
 
+        let sender = noise.clone();
+        thread::spawn(move || Self::writer(writer, sender, rx));
         let r = (|| -> Res<()> {
             loop {
                 let frame = read_frame(&mut stream)?;
@@ -358,7 +381,14 @@ impl Net {
                 let n = noise.lock().unwrap().read_message(&frame, &mut buf)?;
                 match postcard::from_bytes::<Msg>(&buf[..n])? {
                     Msg::Ping => {}
-                    m => self.core.on_remote(m),
+                    m => {
+                        // A reader can finish decrypting after a replacement has taken over.
+                        let active = self.active.lock().unwrap();
+                        if !active.as_ref().is_some_and(|a| a.generation == generation) {
+                            return Ok(());
+                        }
+                        self.core.on_remote(m);
+                    }
                 }
             }
         })();
@@ -366,9 +396,10 @@ impl Net {
 
         let mut active = self.active.lock().unwrap();
         if active.as_ref().is_some_and(|a| a.generation == generation) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
             *active = None;
-            drop(active);
             self.core.on_disconnect();
+            let _ = self.wake_dialer.try_send(());
         }
         Ok(())
     }
@@ -409,18 +440,12 @@ impl Net {
     }
 
     /// Sends queued messages, and a ping every second so both sides notice a dead link.
-    fn writer(&self, out: Receiver<Msg>) {
+    fn writer(stream: Arc<TcpStream>, noise: Arc<Mutex<TransportState>>, out: Receiver<Msg>) {
         loop {
             let mut msg = match out.recv_timeout(Duration::from_secs(1)) {
                 Ok(m) => m,
                 Err(RecvTimeoutError::Timeout) => Msg::Ping,
                 Err(RecvTimeoutError::Disconnected) => return,
-            };
-            let mut active = self.active.lock().unwrap();
-            let Some(a) = active.as_mut() else {
-                // Nothing to talk to: drop whatever queued up.
-                while out.try_recv().is_ok() {}
-                continue;
             };
             // Merge a burst of pointer movement (e.g. a 1000 Hz mouse) into one message.
             let mut next = None;
@@ -439,16 +464,35 @@ impl Net {
                     }
                 }
             }
-            let mut noise = a.noise.lock().unwrap();
             for m in std::iter::once(msg).chain(next) {
-                if let Err(e) = write_msg(&mut a.stream, &mut noise, &m) {
+                // A stalled socket must not block decryption, shutdown or a new session.
+                let frame = encrypt_msg(&mut noise.lock().unwrap(), &m);
+                if let Err(e) = frame.and_then(|bytes| write_frame(&stream, &bytes)) {
                     warn!("Send failed: {e}");
-                    let _ = a.stream.shutdown(std::net::Shutdown::Both);
-                    break;
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return;
                 }
             }
         }
     }
+}
+
+/// Ignore repeated announcements and retain known addresses during a partial mDNS refresh.
+fn remember(found: &mut HashMap<String, Found>, id: &str, mut peer: Found) -> bool {
+    peer.addrs.sort_unstable();
+    if let Some(old) = found.get(id) {
+        if peer.addrs.is_empty() && peer.host == old.host && peer.port == old.port {
+            return false;
+        }
+        if old == &peer {
+            return false;
+        }
+    } else if found.len() >= MAX_FOUND {
+        debug!("Ignoring {id}: too many computers nearby");
+        return false;
+    }
+    found.insert(id.to_owned(), peer);
+    true
 }
 
 /// Another computer running MagicInput on this network.
@@ -832,13 +876,18 @@ fn free_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn write_msg(stream: &mut TcpStream, noise: &mut TransportState, msg: &Msg) -> Res<()> {
+    write_frame(stream, &encrypt_msg(noise, msg)?)
+}
+
+fn encrypt_msg(noise: &mut TransportState, msg: &Msg) -> Res<Vec<u8>> {
     let plain = postcard::to_stdvec(msg)?;
     if plain.len() + 16 > MAX_FRAME {
         return Err("message too large".into());
     }
     let mut buf = vec![0u8; plain.len() + 16];
     let n = noise.write_message(&plain, &mut buf)?;
-    write_frame(stream, &buf[..n])
+    buf.truncate(n);
+    Ok(buf)
 }
 
 fn read_msg(stream: &mut TcpStream, noise: &mut TransportState) -> Res<Msg> {
@@ -848,7 +897,7 @@ fn read_msg(stream: &mut TcpStream, noise: &mut TransportState) -> Res<Msg> {
     Ok(postcard::from_bytes(&buf[..n])?)
 }
 
-fn write_frame(stream: &mut TcpStream, data: &[u8]) -> Res<()> {
+fn write_frame(mut stream: &TcpStream, data: &[u8]) -> Res<()> {
     let mut v = Vec::with_capacity(data.len() + 2);
     v.extend_from_slice(&(data.len() as u16).to_be_bytes());
     v.extend_from_slice(data);
@@ -892,6 +941,88 @@ mod tests {
         let (b, _) = l.accept().unwrap();
         b.set_read_timeout(Some(TIMEOUT)).unwrap();
         (b, t)
+    }
+
+    #[test]
+    fn dialer_wakes_on_endpoint_changes_and_after_each_encrypted_session_ends() {
+        // Only a loopback transport, with no listener service, mDNS or input capture.
+        let mut cfg = Config { code: crate::config::new_code(), ..Config::default() };
+        let core = Box::leak(Box::new(Core::new(cfg.clone())));
+        let (net, changes) = Net::new(cfg.clone(), core);
+        cfg.mouse_speed = 1.5;
+        net.reload(cfg.clone());
+        assert!(changes.is_empty());
+        cfg.peer_addr = Some("127.0.0.1".into());
+        net.reload(cfg.clone());
+        cfg.code = crate::config::new_code();
+        net.reload(cfg.clone());
+        assert_eq!(changes.len(), 1, "multiple changes coalesce");
+        changes.try_recv().unwrap();
+
+        for _ in 0..2 {
+            let n = net.clone();
+            let (mut peer, reader) = dial(move |s| n.establish(s.try_clone().unwrap(), true));
+            let mut noise = secure(&mut peer, &cfg.code, false).unwrap();
+            let mut hello = read_msg(&mut peer, &mut noise).unwrap();
+            let Msg::Hello { id, .. } = &mut hello else { panic!("missing hello") };
+            *id = "loopback-peer".into();
+            write_msg(&mut peer, &mut noise, &hello).unwrap();
+            // The peer can go away immediately after the handshake.
+            peer.shutdown(std::net::Shutdown::Write).unwrap();
+            reader.join().unwrap().0.unwrap();
+            assert!(changes.try_recv().is_ok());
+            assert!(net.active.lock().unwrap().is_none());
+            assert!(core.peer_os().is_none());
+            assert!(core.status().last_peer.is_some());
+        }
+    }
+
+    #[test]
+    fn discovery_only_wakes_for_new_or_changed_endpoints() {
+        let mut found = HashMap::new();
+        let endpoint = |ports: &[u16]| Found {
+            host: "peer.local.".into(),
+            port: 1234,
+            addrs: ports.iter().map(|p| SocketAddr::from(([127, 0, 0, 1], *p))).collect(),
+        };
+        assert!(remember(&mut found, "peer", endpoint(&[1, 2])));
+        assert!(!remember(&mut found, "peer", endpoint(&[2, 1])));
+        assert!(!remember(&mut found, "peer", endpoint(&[])));
+        assert_eq!(found["peer"].addrs.len(), 2);
+        assert!(remember(&mut found, "peer", endpoint(&[3])));
+        assert!(remember(&mut found, "peer", Found { port: 4321, ..endpoint(&[]) }));
+        assert!(found["peer"].addrs.is_empty(), "do not dial a stale port");
+    }
+
+    #[test]
+    fn writer_merges_only_adjacent_moves_and_keeps_keys_clicks_and_scroll_in_order() {
+        use crate::proto::Button;
+        let code = crate::config::new_code();
+        let (mut b, thread) = {
+            let code = code.clone();
+            dial(move |s| secure(s, &code, true))
+        };
+        let mut receiver = secure(&mut b, &code, false).unwrap();
+        let (sender, a) = thread.join().unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let movement = |dx, t| Msg::Move { dx, dy: 0.0, t };
+        for t in 1..=1000 {
+            tx.send(movement(1.0, t)).unwrap();
+        }
+        let tail = [
+            Msg::Button { button: Button::Left, down: true }, movement(-5.0, 1001),
+            Msg::Button { button: Button::Left, down: false }, Msg::Wheel { dx: 0.0, dy: 120.0 },
+            Msg::Key { hid: 4, down: true }, Msg::Key { hid: 4, down: false },
+        ];
+        for msg in &tail {
+            tx.send(msg.clone()).unwrap();
+        }
+        drop(tx);
+        Net::writer(Arc::new(a), Arc::new(Mutex::new(sender.unwrap())), rx);
+        assert_eq!(read_msg(&mut b, &mut receiver).unwrap(), movement(1000.0, 1000));
+        for msg in tail {
+            assert_eq!(read_msg(&mut b, &mut receiver).unwrap(), msg);
+        }
     }
 
     #[test]
@@ -985,7 +1116,7 @@ mod tests {
         // Frames alternate: intros, pairing messages, Noise handshake.
         for round in 0..3 {
             let Ok(f) = read_frame(&mut d) else { break };
-            if write_frame(&mut l, &f).is_err() {
+            if write_frame(&l, &f).is_err() {
                 break;
             }
             let Ok(mut f) = read_frame(&mut l) else { break };
@@ -993,7 +1124,7 @@ mod tests {
                 let n = f.len();
                 f[n - 1] ^= 1;
             }
-            if write_frame(&mut d, &f).is_err() {
+            if write_frame(&d, &f).is_err() {
                 break;
             }
         }

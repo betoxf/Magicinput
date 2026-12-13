@@ -1,0 +1,47 @@
+# Using MagicInput
+
+[Install and pair both computers](../README.md#quick-start) before arranging the displays.
+
+## Displays and input
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/how-it-works-dark.png">
+  <img src="../images/how-it-works.png" alt="Crossing from a MacBook through a Sidecar display to a PC" width="880">
+</picture>
+
+- **Auto** lets you cross by pushing past the left or right edge. Drag the other computer to pin it above, below or beside your screens. The pointer then crosses only where the screens touch.
+- **Sidecar** adds an iPad as a display of your Mac. Drag it to line it up with your other screens. The iPad needs no separate app.
+- **Clipboard** shares copied text. The two sliders adjust incoming pointer and scrolling speed on this computer.
+- **Menu bar** or **Tray icon** keeps the panel handy. Reopen MagicInput from Applications or the Start menu if you hide the icon. The power button turns sharing and startup at login on or off.
+
+A deliberate local mouse movement, click or key press returns control to that computer. If a computer has no keyboard, clicking a text field with its mouse lets you type there with the other computer’s keyboard. After you use a local keyboard, each keyboard stays local until the pointer crosses. To disable click-based keyboard sharing, set `keyboard_follows_click = false` in the configuration file.
+
+## AirDrop
+
+When controlling a Windows PC, AirDrop a file to the Mac to forward it to the PC’s Downloads folder. When using the Mac locally, the file stays on the Mac. Between two Macs, files stay where you sent them. Set `airdrop = "always"` or `airdrop = "never"` on the receiving Mac to override the default.
+
+<img src="../images/airdrop-to-pc.png" alt="AirDrop to a Mac and forward to a Windows PC" width="720">
+
+## Pairing
+
+Use the link icon on both computers. Enter the first computer's code on the second. Keep your pairing code private.
+
+<img src="../images/pairing.png" alt="Pairing sheet and code entry field" width="380">
+
+## Command line
+
+On Mac, use `/Applications/MagicInput.app/Contents/MacOS/magicinput` or the Homebrew command `magicinput`. On Windows, the installer puts `magicinput.exe` in `%LOCALAPPDATA%\Programs\magicinput`.
+
+| Command | What it does |
+| --- | --- |
+| `magicinput` | Open the settings panel |
+| `magicinput pair [CODE]` | Make a new pairing code, or use the other computer's |
+| `magicinput side auto\|left\|right\|top\|bottom` | Where the other computer is (auto by default) |
+| `magicinput peer <address>` | Connect to a fixed address if discovery doesn't work (`auto` to undo) |
+| `magicinput install` / `uninstall` | Start (or stop starting) at login |
+| `magicinput status [--json]` | Installed? Running? Pairing code, connection, computers nearby, license, and the next step |
+| `magicinput license [KEY]` | Show the license, or activate a business license key |
+| `magicinput config` | Show settings and where they're stored |
+| `magicinput run` | Run the background service in the foreground (for debugging) |
+
+The output of `status` and `config` can contain private values. Redact them before posting logs or screenshots. If both computers are on the same subnet and discovery is blocked, set `magicinput peer <address>` to the other computer’s local address. Use `magicinput peer auto` to restore discovery.

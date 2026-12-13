@@ -8,14 +8,14 @@ export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~ --remap-path-prefix
 
 # UNIVERSAL=1 builds one binary for both Apple silicon and Intel Macs (used for releases).
 if [ "${UNIVERSAL:-0}" = 1 ]; then
-  cargo build --release --target aarch64-apple-darwin
-  cargo build --release --target x86_64-apple-darwin
+  cargo build --locked --release --target aarch64-apple-darwin
+  cargo build --locked --release --target x86_64-apple-darwin
   mkdir -p target/universal
   lipo -create -output target/universal/magicinput \
     target/aarch64-apple-darwin/release/magicinput target/x86_64-apple-darwin/release/magicinput
   BIN=target/universal/magicinput
 else
-  cargo build --release
+  cargo build --locked --release
   BIN=target/release/magicinput
 fi
 APP=dist/MagicInput.app
@@ -46,4 +46,4 @@ EOF
 
 IDENTITY=${MAGICINPUT_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 '"Developer ID Application' | sed -E 's/.*"(.*)"/\1/' || true)}
 codesign --force --options runtime --timestamp --sign "${IDENTITY:--}" "$APP"
-echo "Built $APP (signed: ${IDENTITY:-ad-hoc})"
+echo "Built $APP"

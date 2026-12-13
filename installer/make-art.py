@@ -1,5 +1,6 @@
 # Renders the installer artwork: the Mac disk image background (1x and 2x), the Windows
 # installer's welcome bitmap and the Microsoft Store package logos. Run: uv run --with pillow python installer/make-art.py
+import subprocess
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
@@ -12,25 +13,6 @@ def font(size, weight=500):
     # Axes: width, optical size, grade, weight.
     f.set_variation_by_axes([100, min(max(size / 2, 17), 96), 400, weight])
     return f
-
-
-def dmg_background(scale):
-    w, h = 660 * scale, 400 * scale
-    img = Image.new('RGB', (w, h), (250, 250, 250))
-    d = ImageDraw.Draw(img)
-    # Arrow from the app (x 170) to Applications (x 490), at icon height (y 190).
-    y, x0, x1 = 190 * scale, 262 * scale, 398 * scale
-    d.line([(x0, y), (x1, y)], fill=(10, 10, 10), width=3 * scale)
-    d.polygon([(x1 + 10 * scale, y), (x1 - 6 * scale, y - 9 * scale), (x1 - 6 * scale, y + 9 * scale)], fill=(10, 10, 10))
-    title = 'Drag MagicInput to Applications'
-    f = font(17 * scale, 600)
-    tw = d.textlength(title, font=f)
-    d.text(((w - tw) / 2, 318 * scale), title, font=f, fill=(10, 10, 10))
-    sub = 'Then open it, allow it in Privacy & Security, and pair your PC.'
-    f2 = font(12 * scale, 400)
-    sw = d.textlength(sub, font=f2)
-    d.text(((w - sw) / 2, 346 * scale), sub, font=f2, fill=(115, 115, 115))
-    return img
 
 
 def welcome_bitmap():
@@ -63,8 +45,7 @@ def store_logo(w, h, icon_size):
     return img
 
 
-dmg_background(1).save(ROOT / 'installer/macos/background.png')
-dmg_background(2).save(ROOT / 'installer/macos/background@2x.png')
+subprocess.run(['swift', 'installer/macos/Background.swift'], cwd=ROOT, check=True)
 welcome_bitmap().save(ROOT / 'installer/windows/welcome.bmp')
 assets = ROOT / 'installer/msix/Assets'
 for name, w, h, size in [('Square44x44Logo', 44, 44, 44), ('Square44x44Logo.targetsize-44_altform-unplated', 44, 44, 44),

@@ -1,20 +1,20 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 
 PackageIdentifier: BullfighterStudio.MagicInput
-PackageVersion: 0.6.2
+PackageVersion: 0.9.0
 MinimumOSVersion: 10.0.17763.0
 InstallerType: nullsoft
 Scope: user
 ElevationRequirement: elevatesSelf
 UpgradeBehavior: install
-ReleaseDate: 2026-10-25
+ReleaseDate: 2026-12-13
 AppsAndFeaturesEntries:
 - DisplayName: MagicInput
   Publisher: Bullfighter Studio
-  DisplayVersion: 0.6.2
+  DisplayVersion: 0.9.0
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/betoxf/Magicinput/releases/download/v0.6.2/MagicInput-Setup.exe
-  InstallerSha256: 9F31BAA7FFBE5631B4832D7FA0F0ABDD2C9D5B5A962A923F3CF4714BFC4468E0
+  InstallerUrl: https://github.com/betoxf/Magicinput/releases/download/v0.9.0/MagicInput-Setup.exe
+  InstallerSha256: FBA9446668992229790A9B8D870394B0FDED097FA7CF69F1A59D6326A81DD856
 ManifestType: installer
 ManifestVersion: 1.10.0
