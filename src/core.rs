@@ -56,6 +56,7 @@ pub struct Peer {
 
 struct State {
     peer: Option<Peer>,
+    last_peer: Option<crate::status::LastPeer>,
     /// Where the other computer sits, from the arrangement (in this computer's units).
     placement: Option<geom::Placement>,
     /// `layout_time` last applied, and the last one that came from the other computer.
@@ -126,6 +127,7 @@ impl Core {
             replay_cv: Condvar::new(),
             st: Mutex::new(State {
                 peer: None,
+                last_peer: None,
                 placement: None,
                 layout_seen,
                 layout_synced: 0,
@@ -579,6 +581,11 @@ impl Core {
                 peer.name
             ),
         }
+        st.last_peer = Some(crate::status::LastPeer {
+            name: peer.name.clone(),
+            os: peer.os,
+            bounds: geom::union(&peer.screens),
+        });
         st.peer = Some(peer);
         self.update_placement(&mut st);
     }
@@ -587,8 +594,14 @@ impl Core {
     pub fn reload(&self, cfg: Config) {
         let side = cfg.peer_side;
         let (layout, time) = (cfg.layout.clone(), cfg.layout_time);
-        *self.cfg.write().unwrap() = cfg;
         let mut st = self.st.lock().unwrap();
+        {
+            let mut current = self.cfg.write().unwrap();
+            if current.code != cfg.code {
+                st.last_peer = None;
+            }
+            *current = cfg;
+        }
         if !self.cfg.read().unwrap().keyboard_follows_click {
             if st.keys_to_peer {
                 self.keyboard_home(&mut st);
@@ -637,6 +650,7 @@ impl Core {
         crate::status::Status {
             peer: st.peer.as_ref().map(|p| p.name.clone()),
             peer_os: st.peer.as_ref().map(|p| format!("{:?}", p.os)),
+            last_peer: if st.peer.is_none() { st.last_peer.clone() } else { None },
             side: st.side.map(|s| format!("{s:?}").to_lowercase()),
             controlling: mode == REMOTE,
             controlled: mode == CONTROLLED,
@@ -820,6 +834,35 @@ mod tests {
         assert_eq!(core.peer_os(), None);
         core.on_connect(Peer { name: "Studio".into(), os: Os::Mac, side_hint: None, screens: vec![], layout: None, layout_time: 0 });
         assert_eq!(core.peer_os(), Some(Os::Mac));
+    }
+
+    #[test]
+    fn disconnected_display_is_only_for_the_current_pairing() {
+        let (core, _rx) = connected(false);
+        assert!(core.status().last_peer.is_none());
+        core.on_disconnect();
+        let offline = core.status();
+        assert!(offline.peer.is_none() && core.peer_os().is_none());
+        assert_eq!(offline.last_peer.as_ref().unwrap().name, "PC");
+        let saved = toml::to_string(&offline).unwrap();
+        assert_eq!(toml::from_str::<crate::status::Status>(&saved).unwrap(), offline);
+
+        let mut cfg = core.cfg.read().unwrap().clone();
+        cfg.clipboard = !cfg.clipboard;
+        core.reload(cfg.clone());
+        assert_eq!(core.status().last_peer, offline.last_peer);
+
+        let screen = Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 };
+        core.on_connect(Peer { name: "Studio".into(), os: Os::Mac, side_hint: None, screens: vec![screen], layout: None, layout_time: 0 });
+        assert_eq!(core.status().peer.as_deref(), Some("Studio"));
+        assert!(core.status().last_peer.is_none());
+        core.on_disconnect();
+        let last = core.status().last_peer.unwrap();
+        assert_eq!((last.name.as_str(), last.os, last.bounds), ("Studio", Os::Mac, Some(screen)));
+
+        cfg.code = crate::config::new_code();
+        core.reload(cfg);
+        assert!(core.status().last_peer.is_none());
     }
 
     #[test]

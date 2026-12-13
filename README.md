@@ -123,6 +123,7 @@ It installs MagicInput, works out whether this is the first or second computer, 
 | Control | What it does |
 | --- | --- |
 | Menu bar / tray icon | Opens the panel (click away or press Esc to close). Hide it from its menu; opening MagicInput from Spotlight or the Start menu brings it back. |
+| Offline | The other display dims while MagicInput looks for a connection. Check that both computers are awake and on the same network. MagicInput reconnects automatically. |
 | Displays | Your screens with their wallpapers, and the other computer. Drag the other computer along any edge; drag an iPad or external display to move it. **Auto** goes back to "push past the left or right edge". |
 | Clipboard | Share copied text between the computers. |
 | ⌘ as Ctrl | Swap Ctrl and ⌘ between Mac and Windows so shortcuts feel native. |

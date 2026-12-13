@@ -283,7 +283,7 @@ pub fn run(background: bool) {
                         let side = v["side"].as_str().and_then(Side::parse);
                         let offset = v["offset"].as_f64();
                         let mine: Vec<Rect> = own_displays(&st, &names).into_iter().map(|d| d.0).collect();
-                        let theirs = st.as_ref().and_then(|s| geom::union(&s.peer_screens)).unwrap_or(PLACEHOLDER);
+                        let theirs = peer_bounds(&st);
                         if let (Some(side), Some(offset), false) = (side, offset, mine.is_empty()) {
                             let length = geom::along_extent(&theirs, side).1;
                             save(|c| {
@@ -503,12 +503,17 @@ fn decode_icon(png: &[u8]) -> Option<Icon> {
 }
 
 fn status_line(st: &Option<status::Status>) -> String {
-    match st {
-        None => "Not running".into(),
-        Some(s) => match &s.peer {
-            Some(p) => format!("Connected to {p}"),
-            None => "Looking for your other computer…".into(),
-        },
+    let Some(s) = st else { return "Not running".into() };
+    if s.waiting_for_permission {
+        return "Permissions needed".into();
+    }
+    match &s.peer {
+        Some(p) if s.controlling => format!("Controlling {p}"),
+        Some(p) if s.controlled => format!("{p} is in control"),
+        Some(p) if s.keyboard_to_peer => format!("Keyboard typing on {p}"),
+        Some(p) => format!("Connected to {p}"),
+        None if s.last_peer.is_some() => "Offline · Reconnecting…".into(),
+        None => "Searching for a computer…".into(),
     }
 }
 
@@ -542,6 +547,13 @@ fn set_login(enable: bool, proxy: &EventLoopProxy<UserEvent>) {
 
 /// Size of the other computer's screen when it isn't connected (a 16:10 screen, in points).
 const PLACEHOLDER: Rect = Rect { x: 0.0, y: 0.0, w: 1600.0, h: 1000.0 };
+
+/// Drawing and dragging must use the same dimensions, even during a disconnect.
+fn peer_bounds(st: &Option<status::Status>) -> Rect {
+    st.as_ref()
+        .and_then(|s| geom::union(&s.peer_screens).or_else(|| s.last_peer.as_ref()?.bounds))
+        .unwrap_or(PLACEHOLDER)
+}
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -700,7 +712,7 @@ fn state(st: &Option<status::Status>, login: bool, names: &[(Rect, String)]) -> 
             json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h, "name": name, "id": id, "main": main })
         })
         .collect();
-    let peer = st.as_ref().and_then(|s| geom::union(&s.peer_screens)).unwrap_or(PLACEHOLDER);
+    let peer = peer_bounds(st);
     let placement = placement_here(&c, &mine).map(|p| json!({ "side": format!("{:?}", p.side).to_lowercase(), "offset": p.offset, "length": p.length }));
     json!({
         "os": if cfg!(target_os = "macos") { "mac" } else { "windows" },
@@ -715,15 +727,46 @@ fn state(st: &Option<status::Status>, login: bool, names: &[(Rect, String)]) -> 
         "tray": c.show_tray,
         "login": login,
         "running": st.is_some(),
+        "waiting_for_permission": st.as_ref().is_some_and(|s| s.waiting_for_permission),
+        "status": status_line(st),
         "peer": st.as_ref().and_then(|s| s.peer.clone()),
         "peer_os": st.as_ref().and_then(|s| s.peer_os.clone()),
-        "controlling": st.as_ref().is_some_and(|s| s.controlling),
-        "controlled": st.as_ref().is_some_and(|s| s.controlled),
-        "keyboard_to_peer": st.as_ref().is_some_and(|s| s.keyboard_to_peer),
+        "last_peer": st.as_ref().and_then(|s| s.last_peer.as_ref()),
         "license": crate::license::verify(&c.license).map(|l| l.plan),
         "screens": screens,
         "peer_size": { "w": peer.w, "h": peer.h },
         "placement": placement,
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::status::{LastPeer, Status};
+
+    #[test]
+    fn service_and_connection_states_are_distinct() {
+        assert_eq!(status_line(&None), "Not running");
+        let waiting = Status { waiting_for_permission: true, ..Default::default() };
+        assert_eq!(status_line(&Some(waiting)), "Permissions needed");
+        let fresh: Status = toml::from_str("updated = 1").unwrap();
+        assert_eq!(status_line(&Some(fresh)), "Searching for a computer…");
+
+        let bounds = Rect { w: 1920.0, h: 1080.0, ..PLACEHOLDER };
+        let last = LastPeer { name: "PC".into(), os: crate::proto::Os::Windows, bounds: Some(bounds) };
+        let offline = Some(Status { last_peer: Some(last), ..Default::default() });
+        assert_eq!(status_line(&offline), "Offline · Reconnecting…");
+        assert_eq!(peer_bounds(&offline), bounds);
+        assert_eq!(peer_bounds(&None), PLACEHOLDER);
+    }
+
+    #[test]
+    fn connected_status_follows_control() {
+        let connected = Status { peer: Some("PC".into()), ..Default::default() };
+        assert_eq!(status_line(&Some(connected.clone())), "Connected to PC");
+        assert_eq!(status_line(&Some(Status { controlling: true, ..connected.clone() })), "Controlling PC");
+        assert_eq!(status_line(&Some(Status { controlled: true, ..connected.clone() })), "PC is in control");
+        assert_eq!(status_line(&Some(Status { keyboard_to_peer: true, ..connected })), "Keyboard typing on PC");
+    }
 }
