@@ -6,6 +6,8 @@
 
   Move your pointer between **two Macs** or **a Mac and a Windows PC**. Your keyboard and copied text follow.
 
+  **No account or internet connection required.** Sharing stays on your local network.
+
   [Demo](images/demo.gif) · [Release notes](https://github.com/betoxf/Magicinput/releases/latest) · [Licensing](PRICING.md)
 </div>
 
@@ -69,14 +71,16 @@ Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + 
 - **Two Macs** keep their usual shortcuts. If Universal Control competes for the same edge, turn off pointer sharing in **System Settings → Displays → Advanced** on both Macs.
 - **Mac and Windows** translate ⌘ to Ctrl for shortcuts such as copy and paste. Toggle **⌘ as Ctrl** to change this. When you control the PC, files AirDropped to your Mac can continue to the PC’s Downloads folder.
 - **Displays** includes Sidecar iPads. Private UCU desktops stay outside the pointer path. **Show agents** lists them separately under **Agents UCU**.
-- **Offline** means MagicInput is trying to reconnect. Make sure both computers are awake and on the same subnet. A VPN or guest network can prevent discovery. [Troubleshooting](docs/AI_SETUP.md#troubleshooting)
+- **Offline** means MagicInput can’t reach the other computer. Make sure both computers are awake and on the same subnet. A VPN or guest network can prevent discovery. [Troubleshooting](docs/AI_SETUP.md#troubleshooting)
 - **Check for updates** compares your version with the latest GitHub release. Reminders are optional. You choose when to download and install.
 
 [Display and keyboard settings](docs/USAGE.md) · [Command line](docs/USAGE.md#command-line) · [Setup with an AI assistant](docs/AI_SETUP.md)
 
 ## Privacy and security
 
-Sharing works without an account or internet access. Input and clipboard data travel over an encrypted connection between the two computers. **This release sends no usage counts.** The personal edition’s studio link loads no remote content until clicked. Dismiss it with × or restore it under **Privacy**.
+Pairing and sharing work over local Wi-Fi or Ethernet, even when your internet is down. Keystrokes, pointer movements, clipboard text and forwarded files travel directly between your computers over an encrypted connection.
+
+**This release sends no usage counts.** The personal edition’s studio link loads no remote content until clicked. Dismiss it with × or restore it under **Privacy**.
 
 Update checks contact GitHub on request or when enabled. Business subscriptions check for renewal with Bullfighter Studio. [Security policy](SECURITY.md) · [How the connection works](docs/ARCHITECTURE.md)
 
