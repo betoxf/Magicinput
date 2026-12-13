@@ -1,11 +1,11 @@
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/magicinput-logo-dark.png">
-    <img src="assets/brand/magicinput-logo.png" alt="MagicInput: share one keyboard and mouse between a Mac and a Windows PC" width="760">
+    <img src="assets/brand/magicinput-logo.png" alt="MagicInput for two Macs or a Mac and PC" width="760">
   </picture>
 
-  <p><strong>Use one keyboard and mouse across your Mac and your Windows PC.</strong></p>
-  <p>Push the pointer off the edge of one screen and keep going on the other. Type, click, scroll, copy and paste, as if it were one computer. Like Universal Control, for PCs.</p>
+  <p><strong>Use one keyboard and mouse across two Macs or a Mac and a Windows PC.</strong></p>
+  <p>Push the pointer off the edge of one screen and keep going on the other. Type, click, scroll, copy and paste, as if it were one computer.</p>
   <p>Free for personal use, with the source code public. A simple Mac and PC alternative to Synergy, ShareMouse and Mouse Without Borders, with copy and paste and AirDrop to your PC.</p>
 
   <p>
@@ -49,14 +49,14 @@ Your Mac's keyboard and trackpad are right there, and so is the PC's monitor. Ma
 
 | Capability | What it gives you |
 | --- | --- |
-| Works both ways | Drive the PC from the Mac, or the Mac from the PC's keyboard and mouse. Whichever you're touching is in charge. |
+| Works both ways | Use the keyboard and mouse of either computer. Between two Macs, ⌘ and Control keep their usual roles. |
 | Just push past the edge | **Auto** mode needs no setup: push firmly past the left or right edge. Or arrange the screens exactly. |
-| Arrange like System Settings | Drag the PC next to your displays, iPad (Sidecar) included, and move the iPad itself. The pointer crosses only where the screens touch, at the matching height. |
+| Arrange like System Settings | Drag the other computer next to your displays, iPad (Sidecar) included, and move the iPad itself. The pointer crosses only where the screens touch, at the matching height. |
 | Keyboard follows the click | No keyboard on the PC? Click into a text field with its own mouse and keep typing on the Mac keyboard (and the other way round). |
 | Copy and paste across | Copied text follows the pointer to the other computer. |
 | AirDrop to the PC | AirDrop from your iPhone to the Mac while you're working on the PC, and the file lands in the PC's Downloads folder. |
 | Mac shortcuts on the PC | ⌘C copies on Windows (Ctrl and ⌘ swap automatically; can be turned off). |
-| Private and local | Finds the other computer on your network by itself. Encrypted end to end, paired with a short code, refuses anything outside your local network. No account, no cloud, no telemetry. |
+| Private and local | Finds the other computer on your network by itself. Encrypted end to end, paired with a short code, refuses anything outside your local network. No account required. [Usage reporting](#privacy-and-security) is off by default. |
 | Smooth on Wi-Fi | Late pointer updates are replayed as a quick glide instead of a jump. |
 | Out of the way | Starts at login and runs at about 0.1% CPU. The settings panel only exists while it's open; the menu bar icon is optional. |
 | Free, with every feature | Free for personal use. The source is public: read every line, have it audited, or build it yourself. |
@@ -65,7 +65,7 @@ Your Mac's keyboard and trackpad are right there, and so is the PC's monitor. Ma
 
 MagicInput is free for personal use, with every feature. Using it for a business needs a [business license](PRICING.md).
 
-- **macOS:** download [`MagicInput.dmg`](https://github.com/betoxf/Magicinput/releases/latest/download/MagicInput.dmg), open it and drag **MagicInput** to Applications. It is signed and notarized by Apple and runs on Apple silicon and Intel. Or with Homebrew:
+- **macOS:** download [`MagicInput.dmg`](https://github.com/betoxf/Magicinput/releases/latest/download/MagicInput.dmg), open it and drag **MagicInput** to Applications. Open it from **Applications** on each Mac. The universal app and DMG are signed with Developer ID and notarized by Apple. Or with Homebrew:
 
   ```bash
   brew install --cask betoxf/tap/magicinput
@@ -74,17 +74,17 @@ MagicInput is free for personal use, with every feature. Using it for a business
 - **Windows:** download [`MagicInput-Setup.exe`](https://github.com/betoxf/Magicinput/releases/latest/download/MagicInput-Setup.exe), run it and click **Install**. It installs MagicInput for you, starts it at login, allows it through the firewall on private networks and adds it to the Start menu and to Settings → Apps. To update, run the new setup; your settings are kept.
 
 > [!NOTE]
-> The Windows setup isn't code-signed yet, so SmartScreen may say "Windows protected your PC" the first time. Click **More info → Run anyway**. You can check every download against `SHA256SUMS.txt` in the [release](https://github.com/betoxf/Magicinput/releases/latest).
+> The standalone Windows installer is currently unsigned. Before running it, compare `Get-FileHash .\MagicInput-Setup.exe -Algorithm SHA256` in PowerShell with `SHA256SUMS.txt` in the [release](https://github.com/betoxf/Magicinput/releases/latest). If they differ, stop.
 
 ### Requirements
 
-- A Mac with macOS 13 Ventura or newer, and a PC with Windows 10 or 11 (64-bit). Two Macs work too ([see below](#can-i-use-it-between-two-macs)).
+- [Two Macs](#can-i-use-it-between-two-macs) running macOS 13 Ventura or newer, or one such Mac and a PC running Windows 10 or 11 on x64. [Windows on Arm needs Windows 11 for x64 emulation](https://learn.microsoft.com/windows/arm/apps-on-arm-x86-emulation).
 - Both on the same local network (Wi-Fi or Ethernet)
 
 ## Quick start
 
-1. **Install it on both computers** and open it once on each.
-2. **On the Mac, allow access.** macOS asks for **Accessibility** and **Input Monitoring** for MagicInput (System Settings → Privacy & Security). It starts working as soon as both are on.
+1. **Install it on both computers** and open it once on each. Both need 0.8.0 or newer for this release.
+2. **On each Mac, allow access.** macOS asks for **Accessibility** and **Input Monitoring** for MagicInput (System Settings → Privacy & Security). It starts working as soon as both are on.
 3. **Pair them.** In the panel, click the link icon to see this computer's code, and type it into **Other computer's code** on the other computer. They find each other automatically.
 4. **Move across.** Push the pointer firmly past the left or right edge of your screen. To make it exact, drag the other computer to where it really sits in **Displays**.
 
@@ -127,6 +127,7 @@ It installs MagicInput, works out whether this is the first or second computer, 
 | Displays | Your screens with their wallpapers, and the other computer. Drag the other computer along any edge; drag an iPad or external display to move it. **Auto** goes back to "push past the left or right edge". |
 | Show agents | On a Mac with UCU running, this shows its private desktops in the **Agents UCU** row. They are hidden by default and always excluded from pointer sharing. Sidecar iPads stay in the display map. |
 | Check for updates | Compare your installed version with the latest release on GitHub. Turn on **Automatically check for updates** for a reminder in the panel. **View release** opens the download page. Microsoft Store installations use Store updates. |
+| Privacy | See what leaves this computer. In the personal edition, dismiss the studio link under the sliders with × and restore it here. It never appears with an active business license or in Store builds. |
 | Clipboard | Share copied text between the computers. |
 | ⌘ as Ctrl | Swap Ctrl and ⌘ between Mac and Windows so shortcuts feel native. |
 | Menu bar | Show or hide the icon. |
@@ -170,7 +171,7 @@ See [Architecture](docs/ARCHITECTURE.md) for the details.
 | Deskflow, Input Leap | Yes, plus Linux | Free, open source | Choose a server and clients, name the screens |
 | ShareMouse | Yes | Free with limits, paid for more | Install on each computer |
 
-MagicInput is made for one Mac and one Windows PC. There's no server to configure and no screen names: it finds the other computer by itself, and you arrange the screens the way System Settings does, iPad included. It also brings Mac habits to the PC (⌘C copies there too) and passes AirDrops on to the PC. It links two Macs too, when Universal Control won't. If you need Linux or more than two computers, Deskflow and Synergy are great choices.
+MagicInput pairs two Macs or a Mac and a Windows PC. It finds the other computer on your network, and you can arrange your screens as you would in System Settings, iPad included. It also brings Mac habits to the PC (⌘C copies there too) and passes AirDrops on to the PC. If you need Linux or more than two computers, Deskflow and Synergy are great choices.
 
 ## FAQ
 
@@ -196,7 +197,7 @@ Yes. Copied text goes with the pointer to the other computer, and ⌘C / ⌘V wo
 
 ### Is it secure? Does it need the internet or an account?
 
-No internet, no account, no cloud. The two computers talk only on your local network, encrypted end to end with your pairing code. Connections from outside your network are refused. See [Privacy and security](#privacy-and-security).
+Sharing works offline without an account. The two computers exchange input only on your local network, encrypted end to end with your pairing code. Connections from outside your network are refused. See [Privacy and security](#privacy-and-security).
 
 ### Can I use it between two Macs?
 
@@ -209,7 +210,9 @@ Not yet. MagicInput links two computers: a Mac and a Windows PC, or two Macs (Wi
 ## Privacy and security
 
 - Input, clipboard text and settings travel only between your two computers, encrypted.
-- MagicInput needs no account and collects no telemetry. Monthly and yearly licenses refresh from bullfighterstudio.com about once a day.
+- MagicInput needs no account. Monthly and yearly licenses refresh from bullfighterstudio.com about once a day.
+- Standard builds send no usage reports. Builds with [optional usage counts](usage/README.md) ask for consent under **Privacy**. If you enable it, a connected computer sends its platform once per UTC day, without an identifier, name or input. You can turn this off at any time.
+- The studio link uses local artwork. It only opens a website if you click it.
 - The panel contacts GitHub when you check for updates. Optional automatic checks run when you open the panel, at most once a day while the app stays running. The request includes no pairing code, settings or computer name. Downloads and installation are manual.
 - Nothing is accepted from outside your local network.
 - The macOS permissions (Accessibility, Input Monitoring) are what any keyboard/mouse sharing tool needs to see and send input.
@@ -243,6 +246,7 @@ cd magicinput
 cargo test
 ./scripts/bundle-mac.sh          # dist/MagicInput.app (UNIVERSAL=1 for Intel + Apple silicon)
 ./scripts/package-windows.sh     # dist/windows/
+./scripts/setup-windows.sh --unsigned  # dist/MagicInput-Setup.exe (also needs NSIS)
 ```
 
 ## Repository map
