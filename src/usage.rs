@@ -48,27 +48,35 @@ impl Counter {
 }
 
 fn reserve(path: &std::path::Path, day: u64) -> bool {
-    use std::io::{Read, Seek, Write};
-    let Ok(mut file) = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(path)
-    else {
-        return false;
-    };
-    let mut previous = String::new();
-    if file.try_lock().is_err()
-        || file.read_to_string(&mut previous).is_err()
-        || previous.parse::<u64>().is_ok_and(|last| last >= day)
-    {
+        .is_ok_and(|file| reserve_file(file, day))
+}
+
+fn reserve_file(mut file: fs::File, day: u64) -> bool {
+    use std::io::{Read, Seek, Write};
+    if file.try_lock().is_err() {
         return false;
     }
-    file.rewind()
-        .and_then(|_| file.set_len(0))
-        .and_then(|_| write!(file, "{day}"))
-        .is_ok()
+    let mut previous = String::new();
+    let reserved = if file.read_to_string(&mut previous).is_err()
+        || previous.parse::<u64>().is_ok_and(|last| last >= day)
+    {
+        false
+    } else {
+        file.rewind()
+            .and_then(|_| file.set_len(0))
+            .and_then(|_| write!(file, "{day}"))
+            .is_ok()
+    };
+    // A concurrent process launch can keep a duplicate descriptor alive on macOS.
+    // Release the lock explicitly, including when this day was already reserved.
+    let _ = file.unlock();
+    reserved
 }
 
 fn report() {
@@ -120,6 +128,32 @@ mod tests {
         assert!(!reserve(&path, 99));
         assert!(reserve(&path, 101));
         assert_eq!(fs::read_to_string(&path).unwrap(), "101");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reservation_releases_lock_while_another_handle_is_open() {
+        let path =
+            std::env::temp_dir().join(format!("magicinput-test-{}", crate::config::new_code()));
+        {
+            // Keep a duplicate handle alive, as a concurrent process launch can do on macOS.
+            let first = fs::File::create_new(&path).unwrap();
+            assert!(reserve_file(first.try_clone().unwrap(), 100));
+            assert!(reserve(&path, 101));
+
+            let duplicate = fs::File::options()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            assert!(!reserve_file(duplicate.try_clone().unwrap(), 101));
+            assert!(reserve(&path, 102));
+
+            duplicate.try_lock().unwrap();
+            assert!(!reserve(&path, 103));
+            duplicate.unlock().unwrap();
+            assert!(reserve(&path, 103));
+        }
         fs::remove_file(path).unwrap();
     }
 }
