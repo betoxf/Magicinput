@@ -26,6 +26,16 @@ static CENTER_Y: AtomicI32 = AtomicI32::new(0);
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 static SCROLL_REM: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
 
+pub mod clipboard {
+    pub fn read() -> Option<String> {
+        arboard::Clipboard::new().ok()?.get_text().ok()
+    }
+
+    pub fn write(text: &str) -> bool {
+        arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text)).is_ok()
+    }
+}
+
 pub fn init() -> Result<(), String> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
