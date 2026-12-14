@@ -16,6 +16,12 @@
 
 A deliberate local mouse movement, click or key press returns control to that computer. If a computer has no keyboard, clicking a text field with its mouse lets you type there with the other computer’s keyboard. After you use a local keyboard, each keyboard stays local until the pointer crosses. To disable click-based keyboard sharing, set `keyboard_follows_click = false` in the configuration file.
 
+## Copying from an iPhone or iPad
+
+Paste on the Mac with ⌘V as usual. When macOS marks an item as coming from [Universal Clipboard](https://support.apple.com/en-us/102430), MagicInput skips both reading and replacing it. To send that text to the PC, paste it on the Mac, copy it there, then move the pointer to the PC. Text received through MagicInput stays on the receiving Mac instead of being shared again through Handoff.
+
+If “Pasting from iPhone” stalls, bring the devices close together, copy again and paste promptly. Check that both devices use the same Apple Account and have Wi-Fi, Bluetooth and Handoff on. You can turn off **Clipboard** in MagicInput to test Apple’s transfer separately while continuing to share the mouse and keyboard.
+
 ## AirDrop
 
 When controlling a Windows PC, AirDrop a file to the Mac to forward it to the PC’s Downloads folder. When using the Mac locally, the file stays on the Mac. Between two Macs, files stay where you sent them. Set `airdrop = "always"` or `airdrop = "never"` on the receiving Mac to override the default.

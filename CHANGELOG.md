@@ -8,6 +8,13 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 - **Report a problem**, next to the pointer-home hint in the panel and in the menu bar / tray menu, opens a GitHub bug report with your MagicInput and system versions filled in. Nothing else (names, pairing code, logs) goes into the link.
 
+## [0.9.1] - 2026-12-14
+
+### Fixed
+
+- MagicInput skips reading or replacing clipboard items that macOS marks as coming from another Apple device. Text received from a paired computer stays on the Mac instead of being relayed through Handoff.
+- Clipboard sharing drops stale work after switching computers, disconnecting or turning sharing off.
+
 ## [0.9.0] - 2026-12-13
 
 ### Added
@@ -149,6 +156,8 @@ First public release (superseded by 0.1.1; its downloads were withdrawn).
 - Signed and notarized universal macOS app; Windows build with its own icon.
 
 
+[0.9.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.9.1
+[0.9.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.9.0
 [0.8.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.8.0
 [0.7.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.7.0
 [0.6.2]: https://github.com/betoxf/Magicinput/releases/tag/v0.6.2

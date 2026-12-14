@@ -2,6 +2,8 @@
 
 #![allow(non_upper_case_globals)]
 
+pub mod clipboard;
+
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::Mutex;
