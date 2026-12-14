@@ -54,6 +54,10 @@ pub fn publish_loop(core: &crate::core::Core) {
     let mut written = 0u64;
     let mut usage = crate::usage::Counter::default();
     loop {
+        #[cfg(target_os = "macos")]
+        if core.is_remote() && let Some(reason) = crate::platform::recovery_request() {
+            core.emergency_home(reason);
+        }
         let mut s = core.status();
         s.updated = last.updated;
         let t = now();

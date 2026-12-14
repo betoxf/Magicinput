@@ -45,6 +45,9 @@ type TapCallback = extern "C" fn(Ref, u32, Ref, Ref) -> Ref;
 unsafe extern "C" {
     fn CGEventTapCreate(tap: u32, place: u32, options: u32, mask: u64, cb: TapCallback, refcon: Ref) -> Ref;
     fn CGEventTapEnable(tap: Ref, enable: bool);
+    fn CGEventTapIsEnabled(tap: Ref) -> bool;
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    fn CGEventSourceFlagsState(state: i32) -> u64;
     fn CFMachPortCreateRunLoopSource(alloc: Ref, port: Ref, order: isize) -> Ref;
     fn CFRunLoopGetCurrent() -> Ref;
     fn CFRunLoopAddSource(rl: Ref, source: Ref, mode: Ref);
@@ -199,6 +202,9 @@ pub fn cleanup() {
 extern "C" fn tap_callback(_proxy: Ref, ty: u32, ev: Ref, _refcon: Ref) -> Ref {
     unsafe {
         if ty == TAP_DISABLED_TIMEOUT || ty == TAP_DISABLED_USER {
+            // Re-enabling the tap alone can leave the cursor detached after a
+            // lost key-up or button-up. Return it before resuming capture.
+            core().emergency_home("macOS interrupted input capture");
             CGEventTapEnable(TAP.load(Ordering::SeqCst), true);
             return ev;
         }
@@ -235,6 +241,11 @@ extern "C" fn tap_callback(_proxy: Ref, ty: u32, ev: Ref, _refcon: Ref) -> Ref {
             }
             KEY_DOWN | KEY_UP => {
                 let code = CGEventGetIntegerValueField(ev, F_KEYCODE) as u16;
+                // The modifiers may have been held before crossing, or the tap
+                // may have missed a flags-changed event.
+                if ty == KEY_DOWN && escape_chord(code, CGEventGetFlags(ev)) && core.emergency_home("escape hotkey") {
+                    return null_mut();
+                }
                 keymap::hid_from_mac(code).map(|hid| LocalEvent::Key { hid, down: ty == KEY_DOWN })
             }
             FLAGS_CHANGED => {
@@ -259,6 +270,28 @@ extern "C" fn tap_callback(_proxy: Ref, ty: u32, ev: Ref, _refcon: Ref) -> Ref {
         };
         if swallow { null_mut() } else { ev }
     }
+}
+
+fn escape_chord(code: u16, flags: u64) -> bool {
+    const CONTROL_OPTION: u64 = 0x0004_0000 | 0x0008_0000;
+    keymap::hid_from_mac(code) == Some(keymap::HID_ESCAPE) && flags & CONTROL_OPTION == CONTROL_OPTION
+}
+
+/// Backup for an interrupted tap or a missed key event. Check only the return
+/// chord, on the existing status timer, and only while our cursor is away.
+pub fn recovery_request() -> Option<&'static str> {
+    const HID_SYSTEM: i32 = 1;
+    const ESC: u16 = 0x35;
+    let tap = TAP.load(Ordering::SeqCst);
+    unsafe {
+        if tap.is_null() || !CGEventTapIsEnabled(tap) {
+            return Some("input capture unavailable");
+        }
+        if CGEventSourceKeyState(HID_SYSTEM, ESC) && escape_chord(ESC, CGEventSourceFlagsState(HID_SYSTEM)) {
+            return Some("held escape hotkey");
+        }
+    }
+    None
 }
 
 /// Device-dependent flag bit for each modifier (lets us tell left from right).
@@ -396,7 +429,7 @@ unsafe fn post(e: Ref, flags: u64) {
     }
 }
 
-pub fn inject_move(x: f64, y: f64, dx: f64, dy: f64) {
+pub fn inject_move(x: f64, y: f64, dx: f64, dy: f64) -> bool {
     let st = INJECT.lock().unwrap();
     let (ty, button) = match st.buttons.first() {
         Some(Button::Left) => (LEFT_DRAGGED, 0),
@@ -406,10 +439,14 @@ pub fn inject_move(x: f64, y: f64, dx: f64, dy: f64) {
     };
     unsafe {
         let e = CGEventCreateMouseEvent(SOURCE.load(Ordering::SeqCst), ty, CGPoint { x, y }, button);
+        if e.is_null() {
+            return false;
+        }
         CGEventSetIntegerValueField(e, F_DELTA_X, dx.round() as i64);
         CGEventSetIntegerValueField(e, F_DELTA_Y, dy.round() as i64);
         post(e, modifier_flags(&st.mods));
     }
+    true
 }
 
 pub fn inject_button(button: Button, down: bool, x: f64, y: f64) {
@@ -502,6 +539,16 @@ pub fn reveal(path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_recognizes_modifiers_held_before_crossing() {
+        for keys in [[0xE0, 0xE2], [0xE4, 0xE6], [0xE0, 0xE6]] {
+            assert!(escape_chord(0x35, modifier_flags(&keys)));
+        }
+        assert!(!escape_chord(0x35, modifier_flags(&[0xE0])));
+        assert!(!escape_chord(0x35, modifier_flags(&[0xE2])));
+        assert!(!escape_chord(0x00, modifier_flags(&[0xE0, 0xE2])));
+    }
 
     #[test]
     fn only_ucu_desktops_are_excluded() {

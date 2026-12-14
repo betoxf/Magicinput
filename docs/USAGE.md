@@ -16,6 +16,16 @@
 
 A deliberate local mouse movement, click or key press returns control to that computer. If a computer has no keyboard, clicking a text field with its mouse lets you type there with the other computer’s keyboard. After you use a local keyboard, each keyboard stays local until the pointer crosses. To disable click-based keyboard sharing, set `keyboard_follows_click = false` in the configuration file.
 
+## If the pointer gets stuck
+
+On the computer whose mouse or trackpad you’re using, press **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows. On the Mac, hold the shortcut for a second if a quick press doesn’t work. You can also shake the mouse or swipe the trackpad briskly from side to side, making five broad strokes. Both gestures work locally, even if the other computer stops responding. After an emergency return, crossing pauses for two seconds.
+
+If a Windows app confines the cursor to its window, repeated blocked moves can return control automatically. MagicInput leaves the app’s mouse restrictions in place.
+
+## Copying text between computers
+
+Copy plain text, move the pointer back across the shared edge, then paste. Windows may take a moment to finish a copy. If the previous text appears, copy the selection again before crossing back. MagicInput recognizes a new copy even when the text is identical. If an iPhone clipboard item is still active, copy something locally on the Mac first to replace that item.
+
 ## Copying from an iPhone or iPad
 
 Paste on the Mac with ⌘V as usual. When macOS marks an item as coming from [Universal Clipboard](https://support.apple.com/en-us/102430), MagicInput skips both reading and replacing it. To send that text to the PC, paste it on the Mac, copy it there, then move the pointer to the PC. Text received through MagicInput stays on the receiving Mac instead of being shared again through Handoff.

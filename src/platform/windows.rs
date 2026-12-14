@@ -27,12 +27,26 @@ static HIDDEN: AtomicBool = AtomicBool::new(false);
 static SCROLL_REM: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
 
 pub mod clipboard {
-    pub fn read() -> Option<String> {
-        arboard::Clipboard::new().ok()?.get_text().ok()
+    fn revision() -> Option<u64> {
+        let n = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        (n != 0).then_some(u64::from(n))
     }
 
-    pub fn write(text: &str) -> bool {
-        arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text)).is_ok()
+    pub fn read(last: Option<u64>) -> Option<(u64, String)> {
+        let before = revision()?;
+        let text = arboard::Clipboard::new().ok()?.get_text().ok()?;
+        let after = revision()?;
+        // Rendering a delayed copy can advance the sequence. Retry that sample.
+        (before == after && Some(after) != last).then_some((after, text))
+    }
+
+    pub fn write(text: &str, current: &dyn Fn() -> bool) -> Option<u64> {
+        let mut cb = arboard::Clipboard::new().ok()?;
+        if !current() {
+            return None;
+        }
+        cb.set_text(text).ok()?;
+        revision()
     }
 }
 
@@ -229,10 +243,8 @@ fn show_cursor() {
     }
 }
 
-fn send(inputs: &[INPUT]) {
-    unsafe {
-        SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
-    }
+fn send(inputs: &[INPUT]) -> bool {
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) == inputs.len() as u32 }
 }
 
 fn mouse(dx: i32, dy: i32, data: u32, flags: u32) -> INPUT {
@@ -244,7 +256,7 @@ fn mouse(dx: i32, dy: i32, data: u32, flags: u32) -> INPUT {
     }
 }
 
-pub fn inject_move(x: f64, y: f64, _dx: f64, _dy: f64) {
+pub fn inject_move(x: f64, y: f64, _dx: f64, _dy: f64) -> bool {
     unsafe {
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN) as f64;
         let vy = GetSystemMetrics(SM_YVIRTUALSCREEN) as f64;
@@ -252,7 +264,14 @@ pub fn inject_move(x: f64, y: f64, _dx: f64, _dy: f64) {
         let vh = (GetSystemMetrics(SM_CYVIRTUALSCREEN) as f64 - 1.0).max(1.0);
         let nx = ((x - vx) * 65535.0 / vw).round() as i32;
         let ny = ((y - vy) * 65535.0 / vh).round() as i32;
-        send(&[mouse(nx, ny, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)]);
+        if !send(&[mouse(nx, ny, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)]) {
+            return false;
+        }
+        // A VM can confine the cursor to its window even if SendInput succeeds.
+        // Respect that boundary and let the controller reclaim its own pointer.
+        let mut clip = RECT::default();
+        GetClipCursor(&mut clip) == 0
+            || (x >= clip.left as f64 && x < clip.right as f64 && y >= clip.top as f64 && y < clip.bottom as f64)
     }
 }
 

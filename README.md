@@ -57,7 +57,7 @@ Version 0.9.1 works with 0.9.0 and 0.8.0. Update both computers if either runs a
 2. Open MagicInput on both computers. Click the **link icon** on one, then enter its code on the other and click **Pair**.
 3. Once the panel says **Connected**, push the pointer firmly past the left or right edge. For a precise crossing point, drag the other computer into position under **Displays**.
 
-Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows.
+Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows. You can also [shake the mouse or swipe the trackpad side to side](docs/USAGE.md#if-the-pointer-gets-stuck) to return.
 
 <p align="center">
   <picture>
