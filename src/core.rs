@@ -90,6 +90,7 @@ struct State {
     displays: Vec<Rect>,
     displays_at: Instant,
     last_clipboard: Option<String>,
+    clipboard_generation: u64,
 }
 
 impl State {
@@ -123,6 +124,8 @@ pub struct Core {
     cfg: RwLock<Config>,
     mode: AtomicU8,
     st: Mutex<State>,
+    /// Only clipboard workers take this lock. Never wait for a pasteboard owner on the input thread.
+    clipboard_io: Mutex<()>,
     start: Instant,
     delay: Mutex<Delay>,
     replay: Mutex<VecDeque<Msg>>,
@@ -136,6 +139,7 @@ impl Core {
         Core {
             cfg: RwLock::new(cfg),
             mode: AtomicU8::new(LOCAL),
+            clipboard_io: Mutex::new(()),
             start: Instant::now(),
             delay: Mutex::new(Delay { min_cur: i64::MAX, min_prev: i64::MAX, window_start: Instant::now() }),
             replay: Mutex::new(VecDeque::new()),
@@ -163,6 +167,7 @@ impl Core {
                 displays: Vec::new(),
                 displays_at: long_ago,
                 last_clipboard: None,
+                clipboard_generation: 0,
             }),
         }
     }
@@ -324,9 +329,7 @@ impl Core {
                         st.send(Msg::Enter { ratio, side });
                         let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
                         info!("→ controlling {name} (via the {} edge)", format!("{side:?}").to_lowercase());
-                        let out = st.out.clone();
-                        drop(st);
-                        self.share_clipboard(out);
+                        self.sync_clipboard(&mut st, None);
                         return true;
                     }
                     _ => {}
@@ -361,9 +364,7 @@ impl Core {
                     }
                     let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
                     info!("Using this computer's own mouse/keyboard: taking control back from {name}");
-                    let out = st.out.clone();
-                    drop(st);
-                    self.share_clipboard(out);
+                    self.sync_clipboard(&mut st, None);
                 }
                 // Either way the event goes through as usual.
                 false
@@ -500,9 +501,7 @@ impl Core {
                         st.send(Msg::Leave { ratio });
                         let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
                         info!("→ back to {name}");
-                        let out = st.out.clone();
-                        drop(st);
-                        self.share_clipboard(out);
+                        self.sync_clipboard(&mut st, None);
                     }
                     next => {
                         let next = next.unwrap_or(cur);
@@ -551,17 +550,7 @@ impl Core {
                     save_layout(layout, time);
                 }
             }
-            Msg::Clipboard { text } => {
-                if self.cfg.read().unwrap().clipboard {
-                    st.last_clipboard = Some(text.clone());
-                    drop(st);
-                    std::thread::spawn(move || {
-                        if let Ok(mut cb) = arboard::Clipboard::new() {
-                            let _ = cb.set_text(text);
-                        }
-                    });
-                }
-            }
+            Msg::Clipboard { text } => self.sync_clipboard(&mut st, Some(text)),
             _ => {}
         }
     }
@@ -613,6 +602,10 @@ impl Core {
             let mut current = self.cfg.write().unwrap();
             if current.code != cfg.code {
                 st.last_peer = None;
+            }
+            if current.clipboard && !cfg.clipboard {
+                st.clipboard_generation += 1;
+                st.last_clipboard = None;
             }
             *current = cfg;
         }
@@ -673,6 +666,7 @@ impl Core {
         self.replay.lock().unwrap().clear();
         let mut st = self.st.lock().unwrap();
         st.out = None;
+        st.clipboard_generation += 1;
         st.last_clipboard = None;
         st.keys_to_peer = false;
         st.keyboard_claimed = false;
@@ -770,26 +764,42 @@ impl Core {
         }
     }
 
-    /// Send our clipboard text to the other computer if it changed. Runs off the input thread
-    /// because reading the clipboard can block.
-    fn share_clipboard(&self, out: Option<Sender<Msg>>) {
-        let Some(out) = out else { return };
-        if !self.cfg.read().unwrap().clipboard {
+    /// Send on a crossing or apply incoming text. Clipboard owners can block, so keep
+    /// all OS calls off the input thread and discard work superseded by a later switch.
+    fn sync_clipboard(&self, st: &mut State, incoming: Option<String>) {
+        if st.out.is_none() || !self.cfg.read().unwrap().clipboard {
             return;
         }
-        let core: &'static Core = platform::core();
-        std::thread::spawn(move || {
-            let Ok(mut cb) = arboard::Clipboard::new() else { return };
-            let Ok(text) = cb.get_text() else { return };
-            if text.is_empty() || text.len() > MAX_CLIPBOARD {
-                return;
-            }
-            let mut st = core.st.lock().unwrap();
-            if st.out.as_ref().is_some_and(|tx| tx.same_channel(&out)) && st.last_clipboard.as_deref() != Some(text.as_str()) {
-                st.last_clipboard = Some(text.clone());
-                st.send(Msg::Clipboard { text });
-            }
-        });
+        st.clipboard_generation += 1;
+        let generation = st.clipboard_generation;
+        let core = platform::core();
+        std::thread::spawn(move || core.transfer_clipboard(generation, incoming, platform::clipboard::read, platform::clipboard::write));
+    }
+
+    fn transfer_clipboard(
+        &self,
+        generation: u64,
+        incoming: Option<String>,
+        read: impl FnOnce() -> Option<String>,
+        write: impl FnOnce(&str) -> bool,
+    ) {
+        let _io = self.clipboard_io.lock().unwrap();
+        if self.st.lock().unwrap().clipboard_generation != generation {
+            return;
+        }
+        let send = incoming.is_none();
+        let Some(text) = incoming.or_else(read) else { return };
+        if text.is_empty() || text.len() > MAX_CLIPBOARD || (!send && !write(&text)) {
+            return;
+        }
+        let mut st = self.st.lock().unwrap();
+        if st.clipboard_generation != generation || st.last_clipboard.as_ref() == Some(&text) {
+            return;
+        }
+        if send {
+            st.send(Msg::Clipboard { text: text.clone() });
+        }
+        st.last_clipboard = Some(text);
     }
 }
 
@@ -831,6 +841,47 @@ mod tests {
         let core = Core::new(Config { has_keyboard, ..Config::default() });
         core.on_connect(Peer { name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
         (core, rx)
+    }
+
+    #[test]
+    fn clipboard_skips_remote_offers_without_remembering_a_failed_write() {
+        let (core, rx) = connected(true);
+        let generation = core.st.lock().unwrap().clipboard_generation;
+        let incoming = Some("PC".to_string());
+        core.transfer_clipboard(generation, incoming.clone(), || unreachable!(), |_| false);
+        core.transfer_clipboard(generation, None, || None, |_| unreachable!());
+        assert!(core.st.lock().unwrap().last_clipboard.is_none());
+        assert!(rx.try_recv().is_err());
+
+        // A successful write must not bounce back to the peer. A new local copy goes through once.
+        core.transfer_clipboard(generation, incoming.clone(), || unreachable!(), |text| text == "PC");
+        core.transfer_clipboard(generation, None, || incoming, |_| unreachable!());
+        for _ in 0..2 {
+            core.transfer_clipboard(generation, None, || Some("Mac".into()), |_| unreachable!());
+        }
+        assert!(matches!(rx.try_recv(), Ok(Msg::Clipboard { text }) if text == "Mac"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn clipboard_drops_delayed_reads_and_queued_writes_after_a_switch_or_disconnect() {
+        let (core, rx) = connected(true);
+        let generation = core.st.lock().unwrap().clipboard_generation;
+        core.transfer_clipboard(generation, None, || {
+            core.st.lock().unwrap().clipboard_generation += 1;
+            Some("late".into())
+        }, |_| unreachable!());
+        assert!(rx.try_recv().is_err());
+        core.transfer_clipboard(generation, Some("stale".into()), || unreachable!(), |_| unreachable!());
+
+        let before_disable = core.st.lock().unwrap().clipboard_generation;
+        let mut cfg = core.cfg.read().unwrap().clone();
+        cfg.clipboard = false;
+        core.reload(cfg);
+        core.transfer_clipboard(before_disable, None, || unreachable!(), |_| unreachable!());
+        let before_disconnect = core.st.lock().unwrap().clipboard_generation;
+        core.on_disconnect();
+        core.transfer_clipboard(before_disconnect, Some("late".into()), || unreachable!(), |_| unreachable!());
     }
 
     #[test]
