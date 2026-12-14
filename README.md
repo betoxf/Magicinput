@@ -47,7 +47,7 @@ For an existing Homebrew installation, run `brew update` followed by `brew upgra
 <details>
 <summary>Update an existing installation</summary>
 
-Version 0.9.0 works with 0.8.0. Update both computers if either runs an earlier version. Replace the Mac app or rerun Windows Setup to keep your settings. If the old Mac app is still running, sign out and back in to restart sharing.
+Version 0.9.1 works with 0.9.0 and 0.8.0. Update both computers if either runs an earlier version. Replace the Mac app or rerun Windows Setup to keep your settings. If the old Mac app is still running, sign out and back in to restart sharing.
 
 </details>
 
@@ -70,6 +70,7 @@ Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + 
 
 - **Two Macs** keep their usual shortcuts. If Universal Control competes for the same edge, turn off pointer sharing in **System Settings → Displays → Advanced** on both Macs.
 - **Mac and Windows** translate ⌘ to Ctrl for shortcuts such as copy and paste. Toggle **⌘ as Ctrl** to change this. When you control the PC, files AirDropped to your Mac can continue to the PC’s Downloads folder.
+- **[Universal Clipboard](docs/USAGE.md#copying-from-an-iphone-or-ipad)** stays available for iPhone and iPad pastes. MagicInput leaves items marked as remote on the Mac clipboard alone.
 - **Displays** includes Sidecar iPads. Private UCU desktops stay outside the pointer path. **Show agents** lists them separately under **Agents UCU**.
 - **Offline** means MagicInput can’t reach the other computer. Make sure both computers are awake and on the same subnet. A VPN or guest network can prevent discovery. [Troubleshooting](docs/AI_SETUP.md#troubleshooting)
 - **Check for updates** compares your version with the latest GitHub release. Reminders are optional. You choose when to download and install.
