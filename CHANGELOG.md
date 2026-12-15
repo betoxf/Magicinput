@@ -2,6 +2,18 @@
 
 All notable changes to MagicInput are documented here. The project follows [Semantic Versioning](https://semver.org).
 
+## [0.10.0] - 2026-12-15
+
+### Added
+
+- Pin **Mouse & trackpad**, **Keyboard**, or both to the paired computer from **Inputs**. Either computer can return them. Both need 0.10.0 or later.
+- Personal downloads show a dismissible Spotlight for Usagebar, Universal Computer Use and xAtlas. Hide it for the session or permanently. The artwork ships with the app.
+
+### Fixed
+
+- A held modifier now releases correctly when a borrowed keyboard follows the pointer across the same edge. Delayed input requests can no longer immediately undo a return.
+- Recover control with the emergency shortcut or a pointer shake, even when the other computer is unresponsive. Windows clipboard sharing retries when another app briefly holds the clipboard.
+
 ## [0.9.1] - 2026-12-14
 
 ### Fixed
@@ -150,6 +162,7 @@ First public release (superseded by 0.1.1; its downloads were withdrawn).
 - Signed and notarized universal macOS app; Windows build with its own icon.
 
 
+[0.10.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.10.0
 [0.9.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.9.1
 [0.9.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.9.0
 [0.8.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.8.0

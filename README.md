@@ -47,7 +47,7 @@ For an existing Homebrew installation, run `brew update` followed by `brew upgra
 <details>
 <summary>Update an existing installation</summary>
 
-Version 0.9.1 works with 0.9.0 and 0.8.0. Update both computers if either runs an earlier version. Replace the Mac app or rerun Windows Setup to keep your settings. If the old Mac app is still running, sign out and back in to restart sharing.
+Update **both computers to 0.10.0 or later** to pin inputs. Automatic edge switching still works with 0.9.x and 0.8.0. Replace the Mac app or rerun Windows Setup to keep your settings. If the old Mac app is still running, sign out and back in to restart sharing.
 
 </details>
 

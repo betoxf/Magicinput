@@ -1,6 +1,6 @@
 [package]
 name = "magicinput"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2024"
 description = "Share one keyboard and mouse between two Macs or a Mac and a Windows PC"
 license = "PolyForm-Noncommercial-1.0.0"

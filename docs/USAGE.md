@@ -18,7 +18,7 @@ A deliberate local mouse movement, click or key press returns control to that co
 
 ## Pin inputs
 
-Use devices exclusively on the other computer without moving their cables, receivers or Bluetooth connections. Both computers need a build that supports pinning.
+Use devices exclusively on the other computer without moving their cables, receivers or Bluetooth connections. Both computers need MagicInput 0.10.0 or later.
 
 1. Open **Inputs** on the computer the devices are attached to. Check the destination name.
 2. Select **Mouse & trackpad**, **Keyboard**, or both. Click **Pin inputs**.
