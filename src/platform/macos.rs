@@ -7,7 +7,7 @@ pub mod clipboard;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{MAGIC, core};
@@ -45,6 +45,9 @@ type TapCallback = extern "C" fn(Ref, u32, Ref, Ref) -> Ref;
 unsafe extern "C" {
     fn CGEventTapCreate(tap: u32, place: u32, options: u32, mask: u64, cb: TapCallback, refcon: Ref) -> Ref;
     fn CGEventTapEnable(tap: Ref, enable: bool);
+    fn CGEventTapIsEnabled(tap: Ref) -> bool;
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    fn CGEventSourceFlagsState(state: i32) -> u64;
     fn CFMachPortCreateRunLoopSource(alloc: Ref, port: Ref, order: isize) -> Ref;
     fn CFRunLoopGetCurrent() -> Ref;
     fn CFRunLoopAddSource(rl: Ref, source: Ref, mode: Ref);
@@ -106,6 +109,7 @@ const RIGHT_DRAGGED: u32 = 7;
 const KEY_DOWN: u32 = 10;
 const KEY_UP: u32 = 11;
 const FLAGS_CHANGED: u32 = 12;
+const SYSTEM_DEFINED: u32 = 14; // includes media keys
 const SCROLL: u32 = 22;
 const OTHER_DOWN: u32 = 25;
 const OTHER_UP: u32 = 26;
@@ -131,14 +135,19 @@ static TAP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static SOURCE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
+// A pinned mouse must see the target keyboard's modifiers (e.g. Command-click).
+// Keep forwarded modifiers off this Mac's local clicks when only the keyboard is pinned.
+// The tap owns the first two masks. Only the injector writes the third.
+static LOCAL_MODS: AtomicU64 = AtomicU64::new(0);
+static SENT_MODS: AtomicU64 = AtomicU64::new(0);
+static RECEIVED_MODS: AtomicU64 = AtomicU64::new(0);
+
 struct Inject {
-    /// Modifier HID usages currently held by injection.
-    mods: Vec<u16>,
     buttons: Vec<Button>,
     last_click: Option<(Button, Instant, CGPoint, i64)>,
     scroll_rem: (f64, f64),
 }
-static INJECT: Mutex<Inject> = Mutex::new(Inject { mods: Vec::new(), buttons: Vec::new(), last_click: None, scroll_rem: (0.0, 0.0) });
+static INJECT: Mutex<Inject> = Mutex::new(Inject { buttons: Vec::new(), last_click: None, scroll_rem: (0.0, 0.0) });
 
 pub fn init() -> Result<(), String> {
     unsafe {
@@ -199,6 +208,9 @@ pub fn cleanup() {
 extern "C" fn tap_callback(_proxy: Ref, ty: u32, ev: Ref, _refcon: Ref) -> Ref {
     unsafe {
         if ty == TAP_DISABLED_TIMEOUT || ty == TAP_DISABLED_USER {
+            // Re-enabling the tap alone can leave the cursor detached after a
+            // lost key-up or button-up. Return it before resuming capture.
+            core().emergency_home("macOS interrupted input capture");
             CGEventTapEnable(TAP.load(Ordering::SeqCst), true);
             return ev;
         }
@@ -235,6 +247,11 @@ extern "C" fn tap_callback(_proxy: Ref, ty: u32, ev: Ref, _refcon: Ref) -> Ref {
             }
             KEY_DOWN | KEY_UP => {
                 let code = CGEventGetIntegerValueField(ev, F_KEYCODE) as u16;
+                // The modifiers may have been held before crossing, or the tap
+                // may have missed a flags-changed event.
+                if ty == KEY_DOWN && escape_chord(code, CGEventGetFlags(ev)) && core.emergency_home("escape hotkey") {
+                    return null_mut();
+                }
                 keymap::hid_from_mac(code).map(|hid| LocalEvent::Key { hid, down: ty == KEY_DOWN })
             }
             FLAGS_CHANGED => {
@@ -255,10 +272,45 @@ extern "C" fn tap_callback(_proxy: Ref, ty: u32, ev: Ref, _refcon: Ref) -> Ref {
         };
         let swallow = match local {
             Some(e) => core.on_local_input(e),
-            None => core.is_remote(), // gestures, media keys... stay out of the way while remote
+            None => core.forwards_input(matches!(ty, KEY_DOWN | KEY_UP | FLAGS_CHANGED | SYSTEM_DEFINED)),
         };
-        if swallow { null_mut() } else { ev }
+        if ty == FLAGS_CHANGED && let Some(LocalEvent::Key { hid, down }) = local {
+            set_modifier(&LOCAL_MODS, hid, down && !swallow);
+            set_modifier(&SENT_MODS, hid, down && swallow);
+        }
+        if swallow {
+            return null_mut();
+        }
+        let sent = SENT_MODS.load(Ordering::Relaxed);
+        let received = RECEIVED_MODS.load(Ordering::Relaxed);
+        if (sent | received) != 0 {
+            let flags = (CGEventGetFlags(ev) & !sent) | LOCAL_MODS.load(Ordering::Relaxed) | received;
+            CGEventSetFlags(ev, flags);
+        }
+        ev
     }
+}
+
+fn escape_chord(code: u16, flags: u64) -> bool {
+    const CONTROL_OPTION: u64 = 0x0004_0000 | 0x0008_0000;
+    keymap::hid_from_mac(code) == Some(keymap::HID_ESCAPE) && flags & CONTROL_OPTION == CONTROL_OPTION
+}
+
+/// Backup for an interrupted tap or a missed key event. Check only the return
+/// chord, on the existing status timer, and only while our cursor is away.
+pub fn recovery_request() -> Option<&'static str> {
+    const HID_SYSTEM: i32 = 1;
+    const ESC: u16 = 0x35;
+    let tap = TAP.load(Ordering::SeqCst);
+    unsafe {
+        if tap.is_null() || !CGEventTapIsEnabled(tap) {
+            return Some("input capture unavailable");
+        }
+        if CGEventSourceKeyState(HID_SYSTEM, ESC) && escape_chord(ESC, CGEventSourceFlagsState(HID_SYSTEM)) {
+            return Some("held escape hotkey");
+        }
+    }
+    None
 }
 
 /// Device-dependent flag bit for each modifier (lets us tell left from right).
@@ -276,19 +328,25 @@ fn modifier_device_mask(hid: u16) -> Option<u64> {
     })
 }
 
-fn modifier_flags(mods: &[u16]) -> u64 {
-    let mut f = 0;
-    for &m in mods {
-        f |= modifier_device_mask(m).unwrap_or(0);
-        f |= match m {
-            0xE0 | 0xE4 => 0x0004_0000, // control
-            0xE1 | 0xE5 => 0x0002_0000, // shift
-            0xE2 | 0xE6 => 0x0008_0000, // option
-            0xE3 | 0xE7 => 0x0010_0000, // command
-            _ => 0,
-        };
+fn set_modifier(mods: &AtomicU64, hid: u16, down: bool) {
+    let Some(side) = modifier_device_mask(hid) else { return };
+    let generic = match hid {
+        0xE0 | 0xE4 => 0x0004_0000, // control
+        0xE1 | 0xE5 => 0x0002_0000, // shift
+        0xE2 | 0xE6 => 0x0008_0000, // option
+        _ => 0x0010_0000, // command
+    };
+    let mut flags = mods.load(Ordering::Relaxed);
+    if down {
+        flags |= side | generic;
+    } else {
+        flags &= !side;
+        // HID left/right modifiers are four usages apart.
+        if flags & modifier_device_mask(hid ^ 4).unwrap() == 0 {
+            flags &= !generic;
+        }
     }
-    f
+    mods.store(flags, Ordering::Relaxed);
 }
 
 fn cursor_pos() -> CGPoint {
@@ -298,6 +356,11 @@ fn cursor_pos() -> CGPoint {
         CFRelease(e);
         p
     }
+}
+
+pub fn cursor_position() -> (f64, f64) {
+    let p = cursor_pos();
+    (p.x, p.y)
 }
 
 /// Pixels per logical point for pointer movement (macOS already works in points).
@@ -387,16 +450,16 @@ pub fn grab_end(x: f64, y: f64) {
     }
 }
 
-unsafe fn post(e: Ref, flags: u64) {
+unsafe fn post(e: Ref) {
     unsafe {
-        CGEventSetFlags(e, flags);
+        CGEventSetFlags(e, LOCAL_MODS.load(Ordering::Relaxed) | RECEIVED_MODS.load(Ordering::Relaxed));
         CGEventSetIntegerValueField(e, F_USER_DATA, MAGIC);
         CGEventPost(HID_TAP, e);
         CFRelease(e);
     }
 }
 
-pub fn inject_move(x: f64, y: f64, dx: f64, dy: f64) {
+pub fn inject_move(x: f64, y: f64, dx: f64, dy: f64) -> bool {
     let st = INJECT.lock().unwrap();
     let (ty, button) = match st.buttons.first() {
         Some(Button::Left) => (LEFT_DRAGGED, 0),
@@ -406,10 +469,14 @@ pub fn inject_move(x: f64, y: f64, dx: f64, dy: f64) {
     };
     unsafe {
         let e = CGEventCreateMouseEvent(SOURCE.load(Ordering::SeqCst), ty, CGPoint { x, y }, button);
+        if e.is_null() {
+            return false;
+        }
         CGEventSetIntegerValueField(e, F_DELTA_X, dx.round() as i64);
         CGEventSetIntegerValueField(e, F_DELTA_Y, dy.round() as i64);
-        post(e, modifier_flags(&st.mods));
+        post(e);
     }
+    true
 }
 
 pub fn inject_button(button: Button, down: bool, x: f64, y: f64) {
@@ -449,7 +516,7 @@ pub fn inject_button(button: Button, down: bool, x: f64, y: f64) {
         let e = CGEventCreateMouseEvent(SOURCE.load(Ordering::SeqCst), ty, p, num);
         CGEventSetIntegerValueField(e, F_BUTTON_NUMBER, num as i64);
         CGEventSetIntegerValueField(e, F_CLICK_STATE, clicks);
-        post(e, modifier_flags(&st.mods));
+        post(e);
     }
 }
 
@@ -465,26 +532,23 @@ pub fn inject_wheel(dx: f64, dy: f64) {
     }
     unsafe {
         let e = CGEventCreateScrollWheelEvent2(SOURCE.load(Ordering::SeqCst), 0, 2, iy as i32, ix as i32, 0);
-        post(e, modifier_flags(&st.mods));
+        post(e);
     }
 }
 
 pub fn inject_key(hid: u16, down: bool) {
     let Some(code) = keymap::mac_from_hid(hid) else { return };
-    let mut st = INJECT.lock().unwrap();
+    let _guard = INJECT.lock().unwrap();
     let is_mod = modifier_device_mask(hid).is_some();
     if is_mod {
-        st.mods.retain(|m| *m != hid);
-        if down {
-            st.mods.push(hid);
-        }
+        set_modifier(&RECEIVED_MODS, hid, down);
     }
     unsafe {
         let e = CGEventCreateKeyboardEvent(SOURCE.load(Ordering::SeqCst), code, down);
         if is_mod {
             CGEventSetType(e, FLAGS_CHANGED);
         }
-        post(e, modifier_flags(&st.mods));
+        post(e);
     }
 }
 
@@ -502,6 +566,37 @@ pub fn reveal(path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_recognizes_modifiers_held_before_crossing() {
+        let modifier_flags = |keys: &[u16]| {
+            let mods = AtomicU64::new(0);
+            for &hid in keys {
+                set_modifier(&mods, hid, true);
+            }
+            mods.into_inner()
+        };
+        for keys in [[0xE0, 0xE2], [0xE4, 0xE6], [0xE0, 0xE6]] {
+            assert!(escape_chord(0x35, modifier_flags(&keys)));
+        }
+        assert!(!escape_chord(0x35, modifier_flags(&[0xE0])));
+        assert!(!escape_chord(0x35, modifier_flags(&[0xE2])));
+        assert!(!escape_chord(0x00, modifier_flags(&[0xE0, 0xE2])));
+    }
+
+    #[test]
+    fn modifier_masks_combine_keyboards_and_preserve_the_other_shift() {
+        let local = AtomicU64::new(0);
+        let peer = AtomicU64::new(0);
+        set_modifier(&local, 0xE3, true);
+        set_modifier(&peer, 0xE1, true);
+        set_modifier(&peer, 0xE5, true);
+        set_modifier(&peer, 0xE1, false);
+        assert_eq!(local.load(Ordering::Relaxed) | peer.load(Ordering::Relaxed), 0x0012_000c);
+        set_modifier(&peer, 0xE5, false);
+        assert_eq!(peer.load(Ordering::Relaxed), 0);
+        assert_eq!(local.load(Ordering::Relaxed), 0x0010_0008);
+    }
 
     #[test]
     fn only_ucu_desktops_are_excluded() {

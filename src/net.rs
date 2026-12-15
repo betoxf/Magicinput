@@ -330,7 +330,7 @@ impl Net {
             access: true,
         };
         write_msg(&mut stream, &mut noise, &hello)?;
-        let first = read_msg(&mut stream, &mut noise)?;
+        let (first, can_pin) = read_intro(&mut stream, &mut noise)?;
         if let Msg::Offer { name, size, force, idle_ms } = first {
             return receive_offer(&mut stream, &mut noise, &name, size, force, idle_ms);
         }
@@ -369,7 +369,7 @@ impl Net {
             });
             // Keep the socket and input state in sync if two sessions finish at once.
             info!("Secure connection with {name} ({addr})");
-            self.core.on_connect(Peer { name, os, side_hint: peer_side, screens, layout, layout_time }, tx);
+            self.core.on_connect(Peer { name, os, side_hint: peer_side, screens, layout, layout_time, can_pin }, tx);
         }
 
         let sender = noise.clone();
@@ -879,8 +879,15 @@ fn write_msg(stream: &mut TcpStream, noise: &mut TransportState, msg: &Msg) -> R
     write_frame(stream, &encrypt_msg(noise, msg)?)
 }
 
+// A v7 reader decodes just the postcard value and ignores trailing bytes. Advertise
+// support inside the encrypted Hello so older peers can still pair and cross normally.
+const PIN_CAPABILITY: &[u8] = b"pin1";
+
 fn encrypt_msg(noise: &mut TransportState, msg: &Msg) -> Res<Vec<u8>> {
-    let plain = postcard::to_stdvec(msg)?;
+    let mut plain = postcard::to_stdvec(msg)?;
+    if matches!(msg, Msg::Hello { .. }) {
+        plain.extend_from_slice(PIN_CAPABILITY);
+    }
     if plain.len() + 16 > MAX_FRAME {
         return Err("message too large".into());
     }
@@ -891,10 +898,15 @@ fn encrypt_msg(noise: &mut TransportState, msg: &Msg) -> Res<Vec<u8>> {
 }
 
 fn read_msg(stream: &mut TcpStream, noise: &mut TransportState) -> Res<Msg> {
+    Ok(read_intro(stream, noise)?.0)
+}
+
+fn read_intro(stream: &mut TcpStream, noise: &mut TransportState) -> Res<(Msg, bool)> {
     let frame = read_frame(stream)?;
     let mut buf = vec![0u8; frame.len()];
     let n = noise.read_message(&frame, &mut buf)?;
-    Ok(postcard::from_bytes(&buf[..n])?)
+    let (msg, extra) = postcard::take_from_bytes(&buf[..n])?;
+    Ok((msg, extra == PIN_CAPABILITY))
 }
 
 fn write_frame(mut stream: &TcpStream, data: &[u8]) -> Res<()> {
@@ -974,6 +986,57 @@ mod tests {
             assert!(net.active.lock().unwrap().is_none());
             assert!(core.peer_os().is_none());
             assert!(core.status().last_peer.is_some());
+        }
+    }
+
+    #[test]
+    fn pinning_is_negotiated_and_returned_over_the_encrypted_connection() {
+        use crate::config::InputRequest;
+        use crate::core::LocalEvent;
+        use crate::proto::Inputs;
+
+        let mut cfg = Config { code: crate::config::new_code(), has_keyboard: true, ..Default::default() };
+        let core = Box::leak(Box::new(Core::new(cfg.clone())));
+        let (net, _) = Net::new(cfg.clone(), core);
+        for supported in [false, true] {
+            let n = net.clone();
+            let (mut peer, reader) = dial(move |s| n.establish(s.try_clone().unwrap(), true));
+            let mut noise = secure(&mut peer, &cfg.code, false).unwrap();
+            // The existing v7 decoder must still be able to read the extended Hello.
+            let frame = read_frame(&mut peer).unwrap();
+            let mut buf = vec![0; frame.len()];
+            let len = noise.read_message(&frame, &mut buf).unwrap();
+            let mut hello = postcard::from_bytes::<Msg>(&buf[..len]).unwrap();
+            let Msg::Hello { id, .. } = &mut hello else { panic!("missing hello") };
+            *id = "test-peer".into();
+            if supported {
+                write_msg(&mut peer, &mut noise, &hello).unwrap();
+            } else {
+                let bytes = postcard::to_stdvec(&hello).unwrap();
+                let len = noise.write_message(&bytes, &mut buf).unwrap();
+                write_frame(&peer, &buf[..len]).unwrap();
+            }
+            let deadline = Instant::now() + TIMEOUT;
+            while core.peer_os().is_none() {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(2));
+            }
+            let ticket = core.status().input_ticket;
+            assert_eq!(ticket.is_some(), supported);
+            if let Some(ticket) = ticket {
+                let send = Inputs { pointer: false, keyboard: true };
+                cfg.input_request = Some(InputRequest { ticket, send, return_all: false });
+                core.reload(cfg.clone());
+                assert!(core.on_local_input(LocalEvent::Key { hid: 4, down: true }));
+                assert_eq!(read_msg(&mut peer, &mut noise).unwrap(), Msg::Pin(send));
+                assert_eq!(read_msg(&mut peer, &mut noise).unwrap(), Msg::Key { hid: 4, down: true });
+                write_msg(&mut peer, &mut noise, &Msg::ReturnInputs).unwrap();
+                assert_eq!(read_msg(&mut peer, &mut noise).unwrap(), Msg::Pin(Inputs::default()));
+                assert!(core.on_local_input(LocalEvent::Key { hid: 4, down: false }));
+            }
+            peer.shutdown(std::net::Shutdown::Write).unwrap();
+            reader.join().unwrap().0.unwrap();
+            assert!(core.status().input_ticket.is_none());
         }
     }
 

@@ -1,9 +1,9 @@
 //! The switching state machine, shared by every platform.
 //!
-//! Each computer is symmetric: it can be the *controller* (its own keyboard/mouse are being
-//! forwarded) or the *target* (it is being driven by the other computer).
+//! Automatic switching has a controller and a target. With pins, each computer can
+//! independently send and receive a keyboard, a pointer, or both.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Condvar, Mutex, RwLock};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
@@ -15,8 +15,15 @@ use crate::config::Config;
 use crate::geom::{self, Rect};
 use crate::keymap;
 use crate::license;
+#[cfg(not(test))]
 use crate::platform;
-use crate::proto::{Button, Msg, Os, Side};
+#[cfg(test)]
+#[path = "core/test_platform.rs"]
+mod platform;
+use crate::proto::{Button, Inputs, Msg, Os, Side};
+
+mod pinning;
+use pinning::Pins;
 
 const LOCAL: u8 = 0;
 /// Our input is going to the other computer.
@@ -35,9 +42,42 @@ const TAKE_OVER_MOTION: f64 = 24.0;
 /// In auto mode (no side configured) you have to push this far past the edge, so brushing
 /// against it doesn't switch computers.
 const AUTO_PUSH: f64 = 120.0;
+/// Give the user time to move away from the edge after an emergency return.
+const RECOVERY_PAUSE: Duration = Duration::from_secs(2);
+
+/// Five deliberate horizontal strokes, independent of the remote mouse position.
+/// A small reversal must not count as a stroke or restart the timer.
+#[derive(Default)]
+struct Shake {
+    started: Option<Instant>,
+    distance: f64,
+    strokes: u8,
+    direction: f64,
+}
+
+impl Shake {
+    fn moved(&mut self, dx: f64, now: Instant) -> bool {
+        if self.started.is_some_and(|start| now.duration_since(start) > Duration::from_millis(1400)) {
+            *self = Self::default();
+        }
+        if self.strokes == 0 {
+            self.distance += dx;
+        } else {
+            self.distance = (self.distance - dx * self.direction).max(0.0);
+        }
+        if self.distance.abs() < 100.0 {
+            return false;
+        }
+        self.started.get_or_insert(now);
+        self.direction = dx.signum();
+        self.distance = 0.0;
+        self.strokes += 1;
+        self.strokes >= 5
+    }
+}
 
 /// Input captured from this computer's own keyboard and mouse.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LocalEvent {
     /// Position after the move, plus the raw delta.
     Move { x: f64, y: f64, dx: f64, dy: f64 },
@@ -49,6 +89,7 @@ pub enum LocalEvent {
 pub struct Peer {
     pub name: String,
     pub os: Os,
+    pub can_pin: bool,
     pub side_hint: Option<Side>,
     /// Its screens, in logical units.
     pub screens: Vec<Rect>,
@@ -76,6 +117,9 @@ struct State {
     local_motion: f64,
     local_motion_at: Instant,
     local_buttons: HashSet<Button>,
+    // A press stays with the computer that received it, even when routing changes.
+    local_keys: HashSet<u16>,
+    pins: Pins,
     /// Keys we are forwarding (controller side), to spot the escape hotkey.
     forwarded_keys: HashSet<u16>,
     /// The other computer was clicked last: our keyboard types there (see `claim_keyboard`).
@@ -83,13 +127,17 @@ struct State {
     /// We were clicked last and told the other computer, so its keyboard types here.
     keyboard_claimed: bool,
     /// Keys and buttons we injected (target side), released when control leaves.
-    injected_keys: HashSet<u16>,
+    injected_keys: HashMap<u16, u16>,
     injected_buttons: HashSet<Button>,
     cur: (f64, f64),
     last_switch: Instant,
+    recovery_until: Instant,
+    shake: Shake,
+    blocked_since: Option<Instant>,
     displays: Vec<Rect>,
     displays_at: Instant,
-    last_clipboard: Option<String>,
+    /// OS change counter, so a fresh copy of the same text can be sent again.
+    last_clipboard: Option<u64>,
     clipboard_generation: u64,
 }
 
@@ -157,13 +205,18 @@ impl Core {
                 local_motion: 0.0,
                 local_motion_at: long_ago,
                 local_buttons: HashSet::new(),
+                local_keys: HashSet::new(),
+                pins: Pins::default(),
                 forwarded_keys: HashSet::new(),
                 keys_to_peer: false,
                 keyboard_claimed: false,
-                injected_keys: HashSet::new(),
+                injected_keys: HashMap::new(),
                 injected_buttons: HashSet::new(),
                 cur: (0.0, 0.0),
                 last_switch: long_ago,
+                recovery_until: long_ago,
+                shake: Shake::default(),
+                blocked_since: None,
                 displays: Vec::new(),
                 displays_at: long_ago,
                 last_clipboard: None,
@@ -172,8 +225,18 @@ impl Core {
         }
     }
 
+    /// Run the Mac's backup recovery check for any active pin, even keyboard only.
+    #[cfg(any(target_os = "macos", test))]
     pub fn is_remote(&self) -> bool {
+        let st = self.st.lock().unwrap();
+        self.mode.load(Ordering::SeqCst) == REMOTE || st.pins.active() || st.keys_to_peer
+    }
+
+    /// Unmapped input must follow its own group, too (e.g. media keys vs gestures).
+    pub fn forwards_input(&self, keyboard: bool) -> bool {
+        let st = self.st.lock().unwrap();
         self.mode.load(Ordering::SeqCst) == REMOTE
+            || if keyboard { st.pins.sending.keyboard || st.keys_to_peer } else { st.pins.sending.pointer }
     }
 
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the AirDrop relay
@@ -182,6 +245,10 @@ impl Core {
     /// drives this one), or it isn't clear (`None`: each computer uses its own).
     pub fn using_peer(&self) -> Option<bool> {
         let st = self.st.lock().unwrap();
+        // A borrowed device doesn't move the workspace or its AirDrop destination.
+        if st.pins.active() {
+            return Some(false);
+        }
         match self.mode.load(Ordering::SeqCst) {
             REMOTE => Some(true),
             CONTROLLED => Some(false),
@@ -202,73 +269,91 @@ impl Core {
         if matches!(ev, LocalEvent::Key { down: true, .. }) && !self.cfg.read().unwrap().has_keyboard {
             self.note_own_keyboard();
         }
-        match self.mode.load(Ordering::SeqCst) {
-            REMOTE => {
-                match ev {
-                    // Movement travels in logical units (points), so each screen's scaling is respected.
-                    LocalEvent::Move { dx, dy, .. } => {
-                        let s = platform::pointer_scale();
-                        let t = self.start.elapsed().as_micros() as u64;
-                        st.send(Msg::Move { dx: dx / s, dy: dy / s, t })
-                    }
-                    LocalEvent::Button { button, down } => st.send(Msg::Button { button, down }),
-                    LocalEvent::Wheel { dx, dy } => st.send(Msg::Wheel { dx, dy }),
-                    LocalEvent::Key { hid, down } => {
-                        if down {
-                            st.forwarded_keys.insert(hid);
-                        } else {
-                            st.forwarded_keys.remove(&hid);
-                        }
-                        // Emergency hotkey: Ctrl+Alt+Esc (Control+Option+Esc on a Mac) brings the cursor home.
-                        let k = &st.forwarded_keys;
-                        if down
-                            && hid == keymap::HID_ESCAPE
-                            && k.iter().any(|h| keymap::is_ctrl(*h))
-                            && k.iter().any(|h| keymap::is_alt(*h))
-                        {
-                            info!("Escape hotkey: taking control back");
-                            for h in std::mem::take(&mut st.forwarded_keys) {
-                                st.send(Msg::Key { hid: h, down: false });
-                            }
-                            st.send(Msg::Leave { ratio: 0.5 }); // tells the target to let go
-                            self.come_home(&mut st, 0.5);
-                            return true;
-                        }
-                        st.send(Msg::Key { hid, down });
-                    }
+        let mode = self.mode.load(Ordering::SeqCst);
+        if let LocalEvent::Key { hid, down } = ev {
+            if st.pins.released_keys.contains(&hid) {
+                if !down {
+                    st.pins.released_keys.remove(&hid);
                 }
-                true
+                return true;
             }
-            LOCAL => {
-                match ev {
-                    LocalEvent::Button { button, down } => {
-                        if down {
-                            st.local_buttons.insert(button);
-                            self.claim_keyboard(&mut st);
-                        } else {
-                            st.local_buttons.remove(&button);
-                        }
+            let forward = mode == REMOTE || st.keys_to_peer || st.pins.sending.keyboard;
+            // Watch both local and forwarded modifiers. A pointer-only pin leaves the
+            // keyboard local, and the receiving computer can return borrowed inputs too.
+            if down && hid == keymap::HID_ESCAPE && (forward || st.pins.active()) {
+                let held = || st.local_keys.iter().chain(&st.forwarded_keys);
+                if held().any(|h| keymap::is_ctrl(*h)) && held().any(|h| keymap::is_alt(*h)) {
+                    st.pins.released_keys.insert(hid);
+                    self.recover(&mut st, "escape hotkey");
+                    return true;
+                }
+            }
+            if !down && st.local_keys.remove(&hid) {
+                return false;
+            }
+            if forward {
+                if down {
+                    // Auto-repeat of a key that was already held when forwarding began.
+                    if st.local_keys.contains(&hid) {
+                        return false;
                     }
-                    LocalEvent::Key { hid, down } if st.keys_to_peer => {
-                        if down {
-                            st.forwarded_keys.insert(hid);
-                        } else if !st.forwarded_keys.remove(&hid) {
-                            // Pressed before the keyboard moved over: let it come up here.
-                            return false;
-                        }
-                        // The escape hotkey also brings the keyboard home.
-                        let k = &st.forwarded_keys;
-                        if down
-                            && hid == keymap::HID_ESCAPE
-                            && k.iter().any(|h| keymap::is_ctrl(*h))
-                            && k.iter().any(|h| keymap::is_alt(*h))
-                        {
-                            self.keyboard_home(&mut st);
-                            return true;
-                        }
-                        st.send(Msg::Key { hid, down });
+                    st.forwarded_keys.insert(hid);
+                } else if !st.forwarded_keys.remove(&hid) {
+                    return false;
+                }
+                st.send(Msg::Key { hid, down });
+                return true;
+            }
+            if down {
+                st.local_keys.insert(hid);
+            }
+        }
+        if let LocalEvent::Button { button, down: false } = ev {
+            if st.local_buttons.remove(&button) {
+                return false;
+            }
+            if st.pins.forwarded_buttons.remove(&button) && !st.pins.sending.pointer {
+                return true;
+            }
+        }
+        if mode == REMOTE || st.pins.sending.pointer {
+            match ev {
+                LocalEvent::Move { dx, dy, .. } => {
+                    let s = platform::pointer_scale();
+                    if st.shake.moved(dx / s, Instant::now()) {
+                        self.recover(&mut st, "pointer shake");
                         return true;
                     }
+                    let t = self.start.elapsed().as_micros() as u64;
+                    st.send(Msg::Move { dx: dx / s, dy: dy / s, t });
+                }
+                LocalEvent::Button { button, down } => {
+                    if down && st.pins.sending.pointer {
+                        st.pins.forwarded_buttons.insert(button);
+                    }
+                    st.send(Msg::Button { button, down });
+                }
+                LocalEvent::Wheel { dx, dy } => st.send(Msg::Wheel { dx, dy }),
+                LocalEvent::Key { .. } => return false,
+            }
+            return true;
+        }
+        if let LocalEvent::Button { button, down: true } = ev {
+            st.local_buttons.insert(button);
+        }
+        if st.pins.active() {
+            // Local pointing devices and the pinned pointer share the target cursor.
+            // Neither an edge nor a click changes the chosen destinations.
+            if st.pins.receiving.pointer && let LocalEvent::Move { x, y, .. } = ev {
+                self.refresh_displays(&mut st);
+                st.cur = geom::clamp_near(&st.displays, (x, y), (x, y));
+            }
+            return false;
+        }
+        match mode {
+            LOCAL => {
+                match ev {
+                    LocalEvent::Button { down: true, .. } => self.claim_keyboard(&mut st),
                     LocalEvent::Move { x, y, dx, dy } => {
                         // Using this computer's own mouse again brings its keyboard back too.
                         if st.keys_to_peer && deliberate_motion(&mut st, dx, dy) {
@@ -276,6 +361,7 @@ impl Core {
                         }
                         if st.peer.is_none()
                             || !st.local_buttons.is_empty()
+                            || Instant::now() < st.recovery_until
                             || st.last_switch.elapsed() < Duration::from_millis(300)
                         {
                             st.push = 0.0;
@@ -323,8 +409,10 @@ impl Core {
                         st.keyboard_claimed = false;
                         self.release_injected(&mut st);
                         st.active_side = side;
+                        st.shake = Shake::default();
                         st.last_switch = Instant::now();
-                        st.forwarded_keys.clear();
+                        // The same peer may already be borrowing held keys via Focus.
+                        // Keep tracking them so their physical key-ups reach it.
                         platform::grab_begin();
                         st.send(Msg::Enter { ratio, side });
                         let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
@@ -379,7 +467,8 @@ impl Core {
     /// late movement (and anything queued behind it, so clicks land in the right place) is
     /// replayed by `replay_loop` at double speed or faster. On-time input is applied immediately.
     pub fn on_remote(&self, msg: Msg) {
-        if matches!(msg, Msg::Move { .. } | Msg::Button { .. } | Msg::Wheel { .. } | Msg::Key { .. }) {
+        // Keep Pin ordered with earlier up events when only one input group changes.
+        if matches!(msg, Msg::Move { .. } | Msg::Button { .. } | Msg::Wheel { .. } | Msg::Key { .. } | Msg::Pin(_)) {
             let late = match &msg {
                 Msg::Move { t, .. } => self.lateness_ms(*t) > LATE_MS,
                 _ => false,
@@ -393,6 +482,9 @@ impl Core {
                 return;
             }
         } else if matches!(msg, Msg::Enter { .. } | Msg::Leave { .. }) {
+            if self.st.lock().unwrap().pins.active() {
+                return;
+            }
             // A new crossing or the escape hotkey ends the previous input stream.
             self.replay.lock().unwrap().clear();
         }
@@ -440,7 +532,22 @@ impl Core {
         let mut st = self.st.lock().unwrap();
         let mode = self.mode.load(Ordering::SeqCst);
         match msg {
+            Msg::Pin(inputs) if st.pins.ticket.is_some() => {
+                if inputs.any() && Instant::now() < st.recovery_until {
+                    st.send(Msg::ReturnInputs);
+                } else {
+                    self.receive_inputs(&mut st, inputs);
+                }
+            }
+            Msg::ReturnInputs if st.pins.ticket.is_some() => self.send_inputs(&mut st, Inputs::default()),
+            Msg::Enter { .. } | Msg::Leave { .. } | Msg::Focus if st.pins.active() => {}
             Msg::Enter { ratio, side: their_side } => {
+                if Instant::now() < st.recovery_until {
+                    st.send(Msg::Leave { ratio });
+                    return;
+                }
+                st.clipboard_generation += 1;
+                st.blocked_since = None;
                 if mode == REMOTE {
                     // Both pushed at once; let theirs win and give ours back.
                     self.come_home(&mut st, 0.5);
@@ -466,17 +573,20 @@ impl Core {
             }
             Msg::Leave { ratio } => match mode {
                 REMOTE => {
+                    st.clipboard_generation += 1;
                     self.come_home(&mut st, ratio);
                     info!("Back on this computer");
                 }
                 CONTROLLED => {
                     // The controller used its escape hotkey.
+                    st.clipboard_generation += 1;
                     self.release_injected(&mut st);
                     self.mode.store(LOCAL, Ordering::SeqCst);
+                    st.last_switch = Instant::now();
                 }
                 _ => {}
             },
-            Msg::Move { dx, dy, .. } if mode == CONTROLLED => {
+            Msg::Move { dx, dy, .. } if mode == CONTROLLED || st.pins.receiving.pointer => {
                 let side = st.active_side;
                 let k = self.cfg.read().unwrap().mouse_speed * platform::pointer_scale();
                 let (dx, dy) = (dx * k, dy * k);
@@ -486,9 +596,10 @@ impl Core {
                 let p = (cur.0 + dx, cur.1 + dy);
                 // Leave only where the screens touch in the arrangement.
                 let touches = st.placement.is_none_or(|pl| pl.side != side || pl.contains(geom::along(cur.0, cur.1, side)));
-                let step = match geom::step(ds, cur, p, side) {
-                    None if !touches => Some(geom::clamp_near(ds, cur, p)),
-                    s => s,
+                let step = if st.pins.receiving.pointer || !touches {
+                    Some(geom::clamp_near(ds, cur, p))
+                } else {
+                    geom::step(ds, cur, p, side)
                 };
                 // Don't hand back mid-drag; the drag would be cut in half.
                 match step {
@@ -506,35 +617,41 @@ impl Core {
                     next => {
                         let next = next.unwrap_or(cur);
                         st.cur = next;
-                        platform::inject_move(next.0, next.1, dx, dy);
+                        let moved = platform::inject_move(next.0, next.1, dx, dy);
+                        if blocked_motion(&mut st.blocked_since, moved, Instant::now()) {
+                            self.recover(&mut st, "target blocked pointer movement");
+                        }
                     }
                 }
             }
-            Msg::Button { button, down } if mode == CONTROLLED => {
+            Msg::Button { button, down } if mode == CONTROLLED || st.pins.receiving.pointer => {
                 if down {
                     st.injected_buttons.insert(button);
-                } else {
-                    st.injected_buttons.remove(&button);
+                } else if !st.injected_buttons.remove(&button) {
+                    return;
                 }
                 platform::inject_button(button, down, st.cur.0, st.cur.1);
             }
-            Msg::Wheel { dx, dy } if mode == CONTROLLED => {
+            Msg::Wheel { dx, dy } if mode == CONTROLLED || st.pins.receiving.pointer => {
                 let s = self.cfg.read().unwrap().scroll_speed;
                 platform::inject_wheel(dx * s, dy * s);
             }
-            Msg::Key { hid, down } if mode == CONTROLLED || (mode == LOCAL && st.keyboard_claimed) => {
-                let hid = key_here(hid, self.cfg.read().unwrap().swap_ctrl_cmd, st.peer.as_ref().map(|p| p.os));
-                if down {
-                    st.injected_keys.insert(hid);
-                } else if !st.injected_keys.remove(&hid) {
-                    return; // never pressed here (pressed before control arrived)
-                }
-                platform::inject_key(hid, down);
+            Msg::Key { hid, down } if mode == CONTROLLED || st.pins.receiving.keyboard || (mode == LOCAL && st.keyboard_claimed) => {
+                // Keep the mapping from key-down even if the user toggles Ctrl/Command.
+                let local = if down {
+                    let os = st.peer.as_ref().map(|p| p.os);
+                    *st.injected_keys.entry(hid).or_insert_with(|| key_here(hid, self.cfg.read().unwrap().swap_ctrl_cmd, os))
+                } else if let Some(local) = st.injected_keys.remove(&hid) {
+                    local
+                } else {
+                    return; // pressed before control arrived
+                };
+                platform::inject_key(local, down);
             }
             // MagicInput 0.4 announced its trial status; there's no trial anymore.
             Msg::Access { .. } => {}
             // The other computer was clicked: our keyboard types there now.
-            Msg::Focus if mode == LOCAL && !st.keys_to_peer => {
+            Msg::Focus if mode == LOCAL && !st.keys_to_peer && Instant::now() >= st.recovery_until => {
                 self.release_injected(&mut st);
                 st.keyboard_claimed = false;
                 st.local_motion = 0.0;
@@ -550,7 +667,7 @@ impl Core {
                     save_layout(layout, time);
                 }
             }
-            Msg::Clipboard { text } => self.sync_clipboard(&mut st, Some(text)),
+            Msg::Clipboard { text } if !st.pins.active() && Instant::now() >= st.recovery_until => self.sync_clipboard(&mut st, Some(text)),
             _ => {}
         }
     }
@@ -589,6 +706,7 @@ impl Core {
             os: peer.os,
             bounds: geom::union(&peer.screens),
         });
+        st.pins.ticket = peer.can_pin.then(crate::config::new_id);
         st.peer = Some(peer);
         self.update_placement(&mut st);
     }
@@ -598,11 +716,17 @@ impl Core {
         let side = cfg.peer_side;
         let (layout, time) = (cfg.layout.clone(), cfg.layout_time);
         let mut st = self.st.lock().unwrap();
+        if self.cfg.read().unwrap().code != cfg.code {
+            if st.pins.active() {
+                self.return_inputs(&mut st);
+            }
+            st.pins.ticket = None;
+            st.last_peer = None;
+        } else if let Some(request) = &cfg.input_request {
+            self.input_request(&mut st, request);
+        }
         {
             let mut current = self.cfg.write().unwrap();
-            if current.code != cfg.code {
-                st.last_peer = None;
-            }
             if current.clipboard && !cfg.clipboard {
                 st.clipboard_generation += 1;
                 st.last_clipboard = None;
@@ -654,7 +778,10 @@ impl Core {
             side: st.side.map(|s| format!("{s:?}").to_lowercase()),
             controlling: mode == REMOTE,
             controlled: mode == CONTROLLED,
-            keyboard_to_peer: st.keys_to_peer,
+            keyboard_to_peer: st.keys_to_peer || st.pins.sending.keyboard,
+            input_ticket: st.pins.ticket.clone(),
+            sending: st.pins.sending,
+            receiving: st.pins.receiving,
             license,
             screens: platform::logical_displays(),
             peer_screens: st.peer.as_ref().map(|p| p.screens.clone()).unwrap_or_default(),
@@ -670,9 +797,18 @@ impl Core {
         st.last_clipboard = None;
         st.keys_to_peer = false;
         st.keyboard_claimed = false;
+        if st.pins.sending.keyboard {
+            let held = std::mem::take(&mut st.forwarded_keys);
+            st.pins.released_keys.extend(held);
+        }
+        st.pins.ticket = None;
+        st.pins.sending = Inputs::default();
+        st.pins.receiving = Inputs::default();
         st.forwarded_keys.clear();
         match self.mode.load(Ordering::SeqCst) {
-            REMOTE => self.come_home(&mut st, 0.5),
+            REMOTE => {
+                self.recover(&mut st, "connection lost");
+            }
             CONTROLLED => {
                 self.release_injected(&mut st);
                 self.mode.store(LOCAL, Ordering::SeqCst);
@@ -694,14 +830,58 @@ impl Core {
             }
             _ => geom::entry_point(&st.displays, st.active_side, ratio, 2.0),
         };
+        self.release_grab(st, p);
+    }
+
+    fn release_grab(&self, st: &mut State, p: (f64, f64)) {
         self.mode.store(LOCAL, Ordering::SeqCst);
+        st.cur = p;
         st.last_switch = Instant::now();
         st.forwarded_keys.clear();
         st.local_buttons.clear();
         st.push = 0.0;
         st.keys_to_peer = false;
         st.keyboard_claimed = false;
-        platform::grab_end(p.0, p.1);
+        // State-machine tests must never warp or hide the real pointer.
+        if !cfg!(test) {
+            platform::grab_end(p.0, p.1);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn emergency_home(&self, reason: &str) -> bool {
+        self.recover(&mut self.st.lock().unwrap(), reason)
+    }
+
+    /// No display query, clipboard access or peer response is needed for recovery.
+    fn recover(&self, st: &mut State, reason: &str) -> bool {
+        if st.pins.active() {
+            self.return_inputs(st);
+            warn!("Returning pinned inputs locally: {reason}");
+            return true;
+        }
+        match self.mode.load(Ordering::SeqCst) {
+            REMOTE => {
+                let center = st.displays.first().map(|d| (d.x + d.w / 2.0, d.y + d.h / 2.0)).unwrap_or((0.0, 0.0));
+                self.release_grab(st, center);
+            }
+            CONTROLLED => {
+                self.mode.store(LOCAL, Ordering::SeqCst);
+                self.release_injected(st);
+                st.last_switch = Instant::now();
+            }
+            _ if st.keys_to_peer => {
+                self.keyboard_home(st);
+                return true;
+            }
+            _ => return false,
+        }
+        st.clipboard_generation += 1;
+        st.recovery_until = Instant::now() + RECOVERY_PAUSE;
+        // Leave releases the target's entire set of held keys and buttons, even mid-drag.
+        st.send(Msg::Leave { ratio: 0.5 });
+        warn!("Returning control locally: {reason}");
+        true
     }
 
     /// This computer was clicked with its own mouse or trackpad: from now on the other computer's
@@ -745,9 +925,17 @@ impl Core {
     }
 
     fn release_injected(&self, st: &mut State) {
-        for hid in std::mem::take(&mut st.injected_keys) {
+        self.release_keys(st);
+        self.release_buttons(st);
+    }
+
+    fn release_keys(&self, st: &mut State) {
+        for hid in std::mem::take(&mut st.injected_keys).into_values() {
             platform::inject_key(hid, false);
         }
+    }
+
+    fn release_buttons(&self, st: &mut State) {
         for b in std::mem::take(&mut st.injected_buttons) {
             platform::inject_button(b, false, st.cur.0, st.cur.1);
         }
@@ -780,27 +968,69 @@ impl Core {
         &self,
         generation: u64,
         incoming: Option<String>,
-        read: impl FnOnce() -> Option<String>,
-        write: impl FnOnce(&str) -> bool,
+        mut read: impl FnMut(Option<u64>) -> Option<(u64, String)>,
+        write: impl FnOnce(&str, &dyn Fn() -> bool) -> Option<u64>,
     ) {
-        let _io = self.clipboard_io.lock().unwrap();
-        if self.st.lock().unwrap().clipboard_generation != generation {
-            return;
+        let current = || self.st.lock().unwrap().clipboard_generation == generation;
+        if let Some(text) = incoming {
+            let _io = self.clipboard_io.lock().unwrap();
+            if !current() || text.is_empty() || text.len() > MAX_CLIPBOARD {
+                return;
+            }
+            let Some(revision) = write(&text, &current) else {
+                log::debug!("Clipboard write skipped or unavailable");
+                return;
+            };
+            let mut st = self.st.lock().unwrap();
+            if st.clipboard_generation == generation {
+                st.last_clipboard = Some(revision);
+            }
+        } else {
+            let sample = || {
+                // Don't keep the clipboard lock across a retry delay. A new
+                // crossing takes precedence even while Windows is busy.
+                let _io = self.clipboard_io.lock().unwrap();
+                let st = self.st.lock().unwrap();
+                if st.clipboard_generation != generation {
+                    return None;
+                }
+                let last = st.last_clipboard;
+                drop(st);
+                read(last)
+            };
+            let Some((revision, text)) = read_after_copy(sample, current, std::thread::sleep, cfg!(windows)) else { return };
+            let mut st = self.st.lock().unwrap();
+            if st.clipboard_generation != generation || text.is_empty() || text.len() > MAX_CLIPBOARD {
+                return;
+            }
+            st.send(Msg::Clipboard { text });
+            st.last_clipboard = Some(revision);
         }
-        let send = incoming.is_none();
-        let Some(text) = incoming.or_else(read) else { return };
-        if text.is_empty() || text.len() > MAX_CLIPBOARD || (!send && !write(&text)) {
-            return;
-        }
-        let mut st = self.st.lock().unwrap();
-        if st.clipboard_generation != generation || st.last_clipboard.as_ref() == Some(&text) {
-            return;
-        }
-        if send {
-            st.send(Msg::Clipboard { text: text.clone() });
-        }
-        st.last_clipboard = Some(text);
     }
+}
+
+/// A Windows app can still own the clipboard or be rendering Ctrl+C as the
+/// pointer crosses. Only a worker waits, and a newer switch cancels the retry.
+fn read_after_copy<T>(
+    mut read: impl FnMut() -> Option<T>,
+    current: impl Fn() -> bool,
+    wait: impl Fn(Duration),
+    retry: bool,
+) -> Option<T> {
+    let first = read();
+    if first.is_some() || !retry {
+        return first;
+    }
+    for ms in [40, 100, 180] {
+        wait(Duration::from_millis(ms));
+        if !current() {
+            return None;
+        }
+        if let Some(copy) = read() {
+            return Some(copy);
+        }
+    }
+    None
 }
 
 /// Store an arrangement that came from the other computer; the config watcher applies it.
@@ -821,6 +1051,16 @@ fn key_here(hid: u16, swap_ctrl_cmd: bool, peer_os: Option<Os>) -> u16 {
     }
 }
 
+/// Ignore a single refused move during a focus change. A target that keeps
+/// rejecting or confining input should give up control even during a drag.
+fn blocked_motion(since: &mut Option<Instant>, moved: bool, now: Instant) -> bool {
+    if moved {
+        *since = None;
+        return false;
+    }
+    now.duration_since(*since.get_or_insert(now)) >= Duration::from_millis(300)
+}
+
 /// This computer's own mouse moved on purpose (`TAKE_OVER_MOTION` within half a second), not
 /// just a twitch.
 fn deliberate_motion(st: &mut State, dx: f64, dy: f64) -> bool {
@@ -836,52 +1076,166 @@ fn deliberate_motion(st: &mut State, dx: f64, dy: f64) -> bool {
 mod tests {
     use super::*;
 
-    fn connected(has_keyboard: bool) -> (Core, crossbeam_channel::Receiver<Msg>) {
+    pub(super) fn connected(has_keyboard: bool) -> (Core, crossbeam_channel::Receiver<Msg>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let core = Core::new(Config { has_keyboard, ..Config::default() });
-        core.on_connect(Peer { name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        core.on_connect(Peer { can_pin: true, name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        (core, rx)
+    }
+
+    // Simulate a peer that keeps its connection open but never hands back.
+    // Don't start a system hook, hide the cursor, or write to a real clipboard.
+    fn forwarding() -> (Core, crossbeam_channel::Receiver<Msg>) {
+        let (core, rx) = connected(true);
+        core.st.lock().unwrap().displays = vec![Rect { x: 0.0, y: 0.0, w: 1500.0, h: 900.0 }];
+        core.mode.store(REMOTE, Ordering::SeqCst);
         (core, rx)
     }
 
     #[test]
-    fn clipboard_skips_remote_offers_without_remembering_a_failed_write() {
+    fn escape_returns_locally_even_when_the_peer_is_gone() {
+        let (core, rx) = forwarding();
+        drop(rx);
+        for hid in [0xE4, 0xE6, keymap::HID_ESCAPE] {
+            assert!(core.on_local_input(LocalEvent::Key { hid, down: true }));
+        }
+        assert!(!core.is_remote());
+        let st = core.st.lock().unwrap();
+        assert_eq!(st.cur, (750.0, 450.0));
+        assert!(st.forwarded_keys.is_empty());
+        assert!(st.recovery_until > Instant::now());
+    }
+
+    #[test]
+    fn a_disconnect_releases_capture_and_keys_held_before_crossing_stay_local() {
+        let (core, rx) = forwarding();
+        assert!(!core.on_local_input(LocalEvent::Key { hid: 0xE3, down: false }));
+        assert!(rx.try_recv().is_err());
+        core.on_disconnect();
+        assert!(!core.is_remote());
+        assert!(!core.on_local_input(LocalEvent::Button { button: Button::Left, down: true }));
+    }
+
+    #[test]
+    fn shake_returns_mid_drag_without_waiting_for_windows_or_clipboard_io() {
+        let (core, rx) = forwarding();
+        let _busy = core.clipboard_io.lock().unwrap();
+        core.on_local_input(LocalEvent::Button { button: Button::Left, down: true });
+        for step in [1.0, -1.0, 1.0, -1.0, 1.0] {
+            assert!(core.is_remote());
+            let dx = step * 130.0 * platform::pointer_scale();
+            assert!(core.on_local_input(LocalEvent::Move { x: 0.0, y: 0.0, dx, dy: 0.0 }));
+        }
+        assert!(!core.is_remote());
+        assert!(matches!(rx.try_iter().last(), Some(Msg::Leave { .. })));
+        // A delayed crossing must not immediately take over again.
+        core.on_remote(Msg::Enter { ratio: 0.5, side: Side::Right });
+        assert!(matches!(rx.try_recv(), Ok(Msg::Leave { .. })));
+        assert_eq!(core.mode.load(Ordering::SeqCst), LOCAL);
+        core.on_remote(Msg::Focus);
+        assert!(!core.on_local_input(LocalEvent::Key { hid: 4, down: true }));
+        assert!(!core.on_local_input(LocalEvent::Move { x: 0.0, y: 0.0, dx: -300.0, dy: 0.0 }));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn normal_motion_and_slow_reversals_do_not_trigger_recovery() {
+        let mut shake = Shake::default();
+        let now = Instant::now();
+        for dx in [500.0, 300.0, -5.0, 250.0, -15.0, 250.0, -2.0, 150.0] {
+            assert!(!shake.moved(dx, now));
+        }
+        for i in 1..20 {
+            let dx = if i % 2 == 0 { -120.0 } else { 120.0 };
+            assert!(!shake.moved(dx, now + Duration::from_millis(i * 600)));
+        }
+    }
+
+    #[test]
+    fn blocked_target_gives_back_after_repeated_refusals_but_ignores_a_transient_one() {
+        let (core, rx) = connected(true);
+        core.mode.store(CONTROLLED, Ordering::SeqCst);
+        let now = Instant::now();
+        let mut st = core.st.lock().unwrap();
+        assert!(!blocked_motion(&mut st.blocked_since, false, now));
+        assert!(!blocked_motion(&mut st.blocked_since, true, now + Duration::from_millis(100)));
+        assert!(!blocked_motion(&mut st.blocked_since, false, now + Duration::from_millis(320)));
+        assert!(blocked_motion(&mut st.blocked_since, false, now + Duration::from_millis(630)));
+        assert!(core.recover(&mut st, "blocked"));
+        assert_eq!(core.mode.load(Ordering::SeqCst), LOCAL);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Leave { .. })));
+        assert!(!core.recover(&mut st, "already local"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tap_interruption_recovers_without_any_forwarded_modifiers() {
+        let (core, rx) = forwarding();
+        assert!(core.emergency_home("tap disabled"));
+        assert!(!core.is_remote());
+        assert!(matches!(rx.try_recv(), Ok(Msg::Leave { .. })));
+        assert!(!core.emergency_home("already home"));
+    }
+
+    #[test]
+    fn clipboard_skips_remote_offers_and_resends_a_new_copy_of_identical_text() {
         let (core, rx) = connected(true);
         let generation = core.st.lock().unwrap().clipboard_generation;
         let incoming = Some("PC".to_string());
-        core.transfer_clipboard(generation, incoming.clone(), || unreachable!(), |_| false);
-        core.transfer_clipboard(generation, None, || None, |_| unreachable!());
+        core.transfer_clipboard(generation, incoming.clone(), |_| unreachable!(), |_, _| None);
         assert!(core.st.lock().unwrap().last_clipboard.is_none());
         assert!(rx.try_recv().is_err());
 
-        // A successful write must not bounce back to the peer. A new local copy goes through once.
-        core.transfer_clipboard(generation, incoming.clone(), || unreachable!(), |text| text == "PC");
-        core.transfer_clipboard(generation, None, || incoming, |_| unreachable!());
-        for _ in 0..2 {
-            core.transfer_clipboard(generation, None, || Some("Mac".into()), |_| unreachable!());
+        core.transfer_clipboard(generation, incoming, |_| unreachable!(), |text, current| {
+            assert!(current() && text == "PC");
+            Some(40)
+        });
+        for revision in [40, 41, 42] {
+            core.transfer_clipboard(generation, None, |last| {
+                (last != Some(revision)).then(|| (revision, "PC".into()))
+            }, |_, _| unreachable!());
         }
-        assert!(matches!(rx.try_recv(), Ok(Msg::Clipboard { text }) if text == "Mac"));
+        // The received copy is never echoed. Both explicit copies are delivered.
+        for _ in 0..2 {
+            assert!(matches!(rx.try_recv(), Ok(Msg::Clipboard { text }) if text == "PC"));
+        }
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn clipboard_waits_for_a_busy_windows_copy_but_stops_when_superseded() {
+        let mut samples = [None, None, Some(42)].into_iter();
+        assert_eq!(read_after_copy(|| samples.next().unwrap(), || true, |_| {}, true), Some(42));
+        let mut calls = 0;
+        assert_eq!(read_after_copy(|| { calls += 1; None::<u64> }, || false, |_| {}, true), None);
+        assert_eq!(calls, 1);
+        let mut calls = 0;
+        assert_eq!(read_after_copy(|| { calls += 1; None::<u64> }, || true, |_| {}, true), None);
+        assert_eq!(calls, 4);
+        assert_eq!(read_after_copy(|| None::<u64>, || true, |_| unreachable!(), false), None);
     }
 
     #[test]
     fn clipboard_drops_delayed_reads_and_queued_writes_after_a_switch_or_disconnect() {
         let (core, rx) = connected(true);
         let generation = core.st.lock().unwrap().clipboard_generation;
-        core.transfer_clipboard(generation, None, || {
-            core.st.lock().unwrap().clipboard_generation += 1;
-            Some("late".into())
-        }, |_| unreachable!());
+        core.mode.store(CONTROLLED, Ordering::SeqCst);
+        core.transfer_clipboard(generation, None, |_| {
+            core.on_remote(Msg::Leave { ratio: 0.5 });
+            Some((12, "late".into()))
+        }, |_, _| unreachable!());
         assert!(rx.try_recv().is_err());
-        core.transfer_clipboard(generation, Some("stale".into()), || unreachable!(), |_| unreachable!());
+        core.transfer_clipboard(generation, Some("stale".into()), |_| unreachable!(), |_, _| unreachable!());
 
         let before_disable = core.st.lock().unwrap().clipboard_generation;
         let mut cfg = core.cfg.read().unwrap().clone();
         cfg.clipboard = false;
         core.reload(cfg);
-        core.transfer_clipboard(before_disable, None, || unreachable!(), |_| unreachable!());
+        core.transfer_clipboard(before_disable, None, |_| unreachable!(), |_, _| unreachable!());
         let before_disconnect = core.st.lock().unwrap().clipboard_generation;
         core.on_disconnect();
-        core.transfer_clipboard(before_disconnect, Some("late".into()), || unreachable!(), |_| unreachable!());
+        core.transfer_clipboard(before_disconnect, Some("late".into()), |_| unreachable!(), |_, _| unreachable!());
     }
 
     #[test]
@@ -916,7 +1270,7 @@ mod tests {
         assert_eq!(old.try_recv().unwrap(), Msg::Focus);
         assert_eq!(old.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
         let (tx, fresh) = crossbeam_channel::unbounded();
-        core.on_connect(Peer { name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        core.on_connect(Peer { can_pin: true, name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
         assert!(fresh.is_empty());
     }
 
@@ -956,7 +1310,7 @@ mod tests {
         let (tx, _rx) = crossbeam_channel::unbounded();
         let core = Core::new(Config::default());
         assert_eq!(core.peer_os(), None);
-        core.on_connect(Peer { name: "Studio".into(), os: Os::Mac, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        core.on_connect(Peer { can_pin: true, name: "Studio".into(), os: Os::Mac, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
         assert_eq!(core.peer_os(), Some(Os::Mac));
     }
 
@@ -978,7 +1332,7 @@ mod tests {
 
         let screen = Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 };
         let (tx, _rx) = crossbeam_channel::unbounded();
-        core.on_connect(Peer { name: "Studio".into(), os: Os::Mac, side_hint: None, screens: vec![screen], layout: None, layout_time: 0 }, tx);
+        core.on_connect(Peer { can_pin: true, name: "Studio".into(), os: Os::Mac, side_hint: None, screens: vec![screen], layout: None, layout_time: 0 }, tx);
         assert_eq!(core.status().peer.as_deref(), Some("Studio"));
         assert!(core.status().last_peer.is_none());
         core.on_disconnect();

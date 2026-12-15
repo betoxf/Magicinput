@@ -6,21 +6,32 @@ use objc2::{ClassType, msg_send};
 use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardTypeString};
 use objc2_foundation::{NSString, ns_string};
 
-fn with_local<T>(f: impl FnOnce(LocalCopy<'_>) -> T) -> Option<T> {
+fn with_local<T>(f: impl FnOnce(LocalCopy<'_>) -> Option<T>) -> Option<T> {
     autoreleasepool(|_| {
         // A service without a GUI session can get nil even though AppKit declares nonnull.
         let board: Option<Retained<NSPasteboard>> = unsafe { msg_send![NSPasteboard::class(), generalPasteboard] };
         let board = board?;
-        Some(f(LocalCopy::inspect(&board)?))
+        f(LocalCopy::inspect(&board)?)
     })
 }
 
-pub fn read() -> Option<String> {
-    with_local(|copy| copy.read()).flatten()
+pub fn read(last: Option<u64>) -> Option<(u64, String)> {
+    with_local(|copy| {
+        let revision = copy.change as u64;
+        if last == Some(revision) {
+            return None;
+        }
+        Some((revision, copy.read()?))
+    })
 }
 
-pub fn write(text: &str) -> bool {
-    with_local(|copy| copy.write(text)).unwrap_or(false)
+pub fn write(text: &str, current: &dyn Fn() -> bool) -> Option<u64> {
+    with_local(|copy| {
+        if !current() {
+            return None;
+        }
+        copy.write(text)
+    })
 }
 
 struct LocalCopy<'a> {
@@ -53,14 +64,14 @@ impl<'a> LocalCopy<'a> {
         (self.board.changeCount() == self.change).then(|| text.to_string())
     }
 
-    fn write(&self, text: &str) -> bool {
+    fn write(&self, text: &str) -> Option<u64> {
         let text = NSString::from_str(text);
         if self.board.changeCount() != self.change {
-            return false;
+            return None;
         }
         // Peer text belongs on this Mac. Don't advertise it back to nearby Apple devices.
-        self.board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
-        self.board.setString_forType(&text, unsafe { NSPasteboardTypeString })
+        let revision = self.board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+        self.board.setString_forType(&text, unsafe { NSPasteboardTypeString }).then_some(revision as u64)
     }
 }
 
@@ -70,6 +81,10 @@ mod tests {
 
     // Never use the user's general pasteboard in tests.
     fn with_board(test: impl FnOnce(&NSPasteboard)) {
+        // AppKit shares its type cache across named boards. Mirror the service's
+        // clipboard_io lock even when the test harness runs these in parallel.
+        static BOARD_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = BOARD_IO.lock().unwrap();
         autoreleasepool(|_| {
             let board = NSPasteboard::pasteboardWithUniqueName();
             test(&board);
@@ -82,12 +97,13 @@ mod tests {
     #[test]
     fn local_text_round_trips_and_a_new_copy_wins() {
         with_board(|board| {
-            assert!(LocalCopy::inspect(board).unwrap().write("Mac → PC ✨"));
+            let version = LocalCopy::inspect(board).unwrap().write("Mac → PC ✨").unwrap();
+            assert_eq!(version, board.changeCount() as u64);
             let old = LocalCopy::inspect(board).unwrap();
             assert_eq!(old.read().as_deref(), Some("Mac → PC ✨"));
-            assert!(LocalCopy::inspect(board).unwrap().write("newer"));
+            assert!(LocalCopy::inspect(board).unwrap().write("newer").is_some());
             assert!(old.read().is_none());
-            assert!(!old.write("late"));
+            assert!(old.write("late").is_none());
             assert_eq!(LocalCopy::inspect(board).unwrap().read().as_deref(), Some("newer"));
         });
     }
@@ -100,7 +116,7 @@ mod tests {
             let types = objc2_foundation::NSArray::from_slice(&[unsafe { NSPasteboardTypeString }, ns_string!("com.apple.is-remote-clipboard")]);
             unsafe { board.declareTypes_owner(&types, None) };
             assert!(LocalCopy::inspect(board).is_none());
-            assert!(!old.write("from PC"));
+            assert!(old.write("from PC").is_none());
 
             // The remote marker must still take priority once the text is readable.
             assert!(board.setString_forType(ns_string!("phone"), unsafe { NSPasteboardTypeString }));
@@ -108,10 +124,10 @@ mod tests {
             let change = board.changeCount();
             assert!(LocalCopy::inspect(board).is_none());
             assert!(old.read().is_none());
-            assert!(!old.write("from PC"));
+            assert!(old.write("from PC").is_none());
             assert_eq!(board.changeCount(), change);
             board.clearContents();
-            assert!(LocalCopy::inspect(board).unwrap().write("fresh PC copy"));
+            assert!(LocalCopy::inspect(board).unwrap().write("fresh PC copy").is_some());
         });
     }
 }

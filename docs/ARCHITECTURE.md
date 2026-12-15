@@ -26,6 +26,7 @@ On Windows the panel is a separate executable so the service never loads the web
 
 - **Platform** (`src/platform/`): macOS uses a Quartz event tap to see input and `CGEventPost` to replay it; Windows uses low-level keyboard/mouse hooks and `SendInput`. Events MagicInput injects are tagged so its own hooks ignore them.
 - **Core** (`src/core.rs`): each computer is either *local*, *controlling the other* or *being controlled*. It detects the crossing edge, hides and freezes the local pointer while forwarding, tracks the remote pointer, releases held keys and buttons when control moves, and swaps Ctrl/⌘ between Mac and Windows. While both are local, a click with one computer's own mouse claims the keyboard: it sends `Focus`, and the other computer forwards its keys there until it is clicked itself or its own mouse moves deliberately.
+- **Pinned inputs** (`src/core/pinning.rs`) let each side send its own pointer, keyboard or both. While any pin is active, both sides suspend automatic switching. The hooks suppress the selected groups locally. Incoming movement starts at the current cursor and stays inside the user displays. Pins leave the desktop cursor visible so both sides can use each other's pointer. The panel submits a one-time `input_request` in the config using a ticket from the service status. Applying it or using the emergency shortcut changes the ticket. Each connection gets a new ticket, so a saved request cannot redirect input on reconnect.
 - **Geometry** (`src/geom.rs`): multi-display edges, entry points and the arrangement. An arrangement is stored in the coordinates of the computer it was made on and mirrored for the other one.
 - **Keys** (`src/keymap.rs`): macOS key codes and Windows scan codes are translated through USB HID usages, so each computer applies its own keyboard layout.
 
@@ -40,9 +41,13 @@ After the handshake both sides exchange `Hello` (name, OS, protocol version, scr
 | `Button`, `Wheel`, `Key { hid }` | Clicks, scrolling (Windows wheel units), keys as USB HID usages. |
 | `Clipboard { text }` | Copied text, sent when control moves. |
 | `Focus` | The sender was clicked with its own mouse: send your keys here (keyboard follows the click). |
+| `Pin` | The sender is dedicating the named input groups to the receiver. An empty selection releases them. |
+| `ReturnInputs` | Stop lending inputs. Either computer can end pinning, and only the source can start it. |
 | `Layout` | The arrangement changed; the newest one wins. |
 | `Ping` | Keep-alive every second when idle; a silent link is dropped after 5 s. |
 | `Offer`, `Answer`, `Data`, `Received` | A file AirDropped to the Mac, on a connection of its own (opened with `Offer` instead of a hello, so a big file never holds up the pointer). The PC takes it if the Mac's user is working on the PC, or if the PC was used more recently; the Mac removes its copy after `Received`. Between two Macs files are only offered with `airdrop = "always"`, since each Mac receives AirDrop itself. |
+
+Pinning is an optional protocol 7 extension. The encrypted `Hello` carries a `pin1` suffix after the postcard value. Existing readers ignore trailing bytes. The new message variants follow all existing variants, and the service uses them only with a peer that advertised the extension.
 
 Each connection has its own outgoing queue. Its writer merges consecutive moves and releases the encryption lock before writing to the socket. Disconnecting closes that session's queue and clears pending replay so old input cannot cross into a new session.
 

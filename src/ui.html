@@ -64,8 +64,16 @@
     background: var(--sheet); box-shadow: 0 -6px 30px rgba(0,0,0,.18), inset 0 0 0 .5px var(--edge);
     -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6);
     transform: translateY(calc(100% + 16px)); transition: transform .28s cubic-bezier(.2,.9,.3,1); }
-  .panel.pairing .scrim, .panel.licensing .scrim, .panel.updates .scrim, .panel.privacy .scrim { opacity: 1; pointer-events: auto; }
-  .panel.pairing #sheet, .panel.licensing #psheet, .panel.updates #usheet, .panel.privacy #privacySheet { transform: none; }
+  .panel.pairing .scrim, .panel.licensing .scrim, .panel.updates .scrim, .panel.privacy .scrim, .panel.inputs .scrim { opacity: 1; pointer-events: auto; }
+  .panel.pairing #sheet, .panel.licensing #psheet, .panel.updates #usheet, .panel.privacy #privacySheet, .panel.inputs #inputSheet { transform: none; }
+  #inputSheet { max-height: calc(100% - 16px); overflow-y: auto; }
+  #inputTarget, #inputSource { overflow-wrap: anywhere; margin: 0 3px 10px; }
+  #inputSource { margin-top: 9px; }
+  #inputSheet .row .pdesc { display: block; margin-top: 1px; }
+  #inputSheet .row:has(:disabled) { opacity: .6; }
+  #inputSheet input { width: 16px; height: 16px; }
+  #inputActions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  #returnInputs { margin-right: auto; }
   .pdesc { color: var(--muted); font-size: 11.5px; line-height: 1.4; margin-top: 3px; }
   .sheethead { display: flex; justify-content: space-between; align-items: center; padding: 0 2px 10px; }
   .sheethead span { font-size: 13px; font-weight: 650; }
@@ -200,13 +208,35 @@
   footer button.available { font-weight: 600; }
   input[type=checkbox] { margin: 0; accent-color: var(--accent); }
   .row[hidden] { display: none; }
-  #studio:not([hidden]) { display: flex; align-items: center; padding-right: 9px; }
-  #studioLink { display: flex; flex: 1; align-items: center; gap: 9px; text-align: left; border: 0;
-    padding: 9px 11px; background: none; font: 550 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--text); }
-  #studioLink:hover .studioArrow { color: var(--text); transform: translate(1px,-1px); }
-  .studioMark { width: 28px; height: 28px; border-radius: 8px; color: var(--on-accent); background: var(--accent); padding: 5px; }
-  .studioArrow { margin-left: auto; width: 15px; color: var(--muted); transition: transform .15s; }
-  #studioLink small { display: block; color: var(--muted); font-size: 10.5px; font-weight: 400; }
+  #studio {
+    --link: #1558bc; --caption: #434a64; position: relative;
+    background: radial-gradient(ellipse 95% 198% at 100% 100%, #bad9ff, transparent 88%), linear-gradient(115deg, #fafaff, #e9e7ff);
+  }
+  @media (prefers-color-scheme: dark) {
+    #studio { --link: #98c6ff; --caption: #e1e7fc;
+      background: radial-gradient(ellipse 95% 198% at 100% 100%, #324f80, transparent 88%), linear-gradient(115deg, #2e3142, #3b395a); }
+  }
+  #studioLink { display: block; width: 100%; border: 0; border-radius: inherit; min-height: 102px; padding: 11px 37% 11px 12px;
+    background: none; color: var(--text); font: inherit; text-align: left; overflow-wrap: anywhere; }
+  #studioTitle { display: block; font-size: 13px; font-weight: 650; }
+  #studioCaption { display: block; color: var(--caption); font-size: 11.5px; margin: 3px 0 6px; text-wrap: balance; }
+  .studioAction { color: var(--link); font-size: 11.5px; font-weight: 600; }
+  #studioLink:hover .studioAction { text-decoration: underline; }
+  .studioArt { display: none; width: 28%; height: 68px; position: absolute; right: 25px; top: 7px; }
+  #studio[data-id=usagebar] .usagebar, #studio[data-id=ucu] .ucu, #studio[data-id=xatlas] .xatlas { display: block; }
+  #dismissStudio { position: absolute; top: 7px; right: 7px; color: var(--caption); }
+  #dismissStudio:hover { background: var(--card-hover); }
+  #studioControls:not([hidden]) { position: absolute; bottom: 3px; right: 16px; display: flex; align-items: center; }
+  #studioDots { display: flex; }
+  #studioControls button { display: grid; place-items: center; border: 0; background: none; color: var(--caption);
+    padding: 0; width: 22px; height: 22px; border-radius: 8px; }
+  #studioControls button:hover { background: var(--card); }
+  #studioDots button::before { content: ""; display: block; width: 5px; height: 5px; border-radius: 3px; background: currentColor; opacity: .5; }
+  #studioDots [aria-current=true]::before { width: 13px; background: var(--link); opacity: 1; }
+  #studioClosed:not([hidden]) { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px;
+    color: var(--muted); font-size: 11px; gap: 6px; flex-wrap: wrap; }
+  #studioClosed button { color: var(--text); font: inherit; font-weight: 550; padding: 3px; background: none; border: 0; }
+  #studioClosed button:hover { text-decoration: underline; }
   #updateState { font-size: 12px; font-weight: 550; }
 </style>
 </head>
@@ -241,6 +271,10 @@
   </div>
 
   <div class="tiles">
+    <button class="tile" id="inputs" aria-controls="inputSheet" aria-expanded="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></svg>
+      <span>Inputs</span>
+    </button>
     <button class="tile" id="clipboard">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="5.5" y="4.5" width="13" height="16" rx="2.5"/><path d="M9 4.5h6v2.2a.8.8 0 0 1-.8.8H9.8a.8.8 0 0 1-.8-.8z"/><path d="M9 12h6M9 15.5h4" stroke-linecap="round"/></svg>
       <span>Clipboard</span>
@@ -266,15 +300,70 @@
     </div>
   </div>
 
-  <div class="card" id="studio" hidden>
-    <button id="studioLink" title="Browse Bullfighter Studio apps in your browser">
-      <svg class="studioMark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="8" height="8" rx="2.5"/><rect x="2" y="14" width="8" height="8" rx="2.5"/><rect x="13" y="14" width="8" height="8" rx="2.5"/><path d="M17 0Q18 5 23 6Q18 7 17 12Q16 7 11 6Q16 5 17 0Z"/></svg>
-      <span>Explore more apps<small>From Bullfighter Studio</small></span>
-      <svg class="studioArrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9"/></svg>
+  <div class="card" id="studio" role="group" aria-label="More from Bullfighter Studio" aria-roledescription="carousel" hidden>
+    <button id="studioLink">
+      <span id="studioTitle"></span><span id="studioCaption"></span>
+      <span class="studioAction">Learn more <span aria-hidden="true">↗</span></span>
+      <svg class="studioArt usagebar" viewBox="0 0 108 82" aria-hidden="true">
+        <rect x="16" y="8" width="82" height="58" rx="11" fill="#467ef0" transform="rotate(7 57 37)"/>
+        <g transform="rotate(-5 51 42)" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="5" y="15" width="92" height="61" rx="11" fill="#244eae" opacity=".2"/>
+          <rect x="5" y="12" width="92" height="61" rx="11" fill="#eef3ff" stroke="#abc4f5"/>
+          <!-- Usagebar's outlined meter and refresh control. -->
+          <rect x="14" y="19" width="32" height="10" rx="2" fill="#fff" stroke="#232c36" stroke-width="2"/>
+          <path fill="#232c36" d="M14 19h6v10h-6z"/><path stroke="#fff" stroke-width="1.5" d="M16.8 21v6"/>
+          <path d="M87 24a5 5 0 1 1-5-5h2m-3-3 3 3-3 3" fill="none" stroke="#36415a" stroke-width="1.8"/>
+          <rect x="9" y="34" width="84" height="35" rx="8" fill="#fff"/>
+          <!-- Claude and Codex usage, with illustrative percentages. -->
+          <path d="M20 37v13m-6.5-6.5h13m-12-3.3 11 6.6m-11 0 11-6.6m-8.8-2.2 6.6 11m-6.6 0 6.6-11" stroke="#d97757" stroke-width="1.9"/>
+          <path d="M13 59q-1-5 4-6 3-3 7 0 4 0 3 5 2 4-3 6-2 4-7 1-5 0-4-6Z" fill="#232831"/>
+          <path d="m17 56 2.5 3-2.5 3m4-1h2.5" stroke="#fff" fill="none" stroke-width="1.6"/>
+          <g fill="#e1e6ef">
+            <rect x="32" y="41" width="30" height="5" rx="2.5"/><rect x="32" y="56.5" width="30" height="5" rx="2.5"/>
+            <rect x="32" y="41" width="20.4" height="5" rx="2.5" fill="#d97757"/>
+            <rect x="32" y="56.5" width="9.6" height="5" rx="2.5" fill="#232831"/>
+          </g>
+          <g fill="#232831" font-size="10.5" font-weight="650" text-anchor="end">
+            <text x="89" y="47">68%</text><text x="89" y="62.5">32%</text>
+          </g>
+        </g>
+      </svg>
+      <svg class="studioArt ucu" viewBox="0 0 108 82" aria-hidden="true">
+        <g transform="rotate(9 61 35)"><rect x="30" y="10" width="68" height="46" rx="7" fill="#3774e6"/>
+          <rect x="31" y="11" width="66" height="44" rx="6" fill="#609eff"/><path d="M31 24H97" stroke="#b4e6ff"/>
+          <g fill="white"><circle cx="38" cy="18" r="1.4"/><circle cx="43" cy="18" r="1.4"/><circle cx="48" cy="18" r="1.4"/></g></g>
+        <g transform="rotate(-7 42 50)"><rect x="10" y="21" width="66" height="46" rx="8" fill="#244eae" opacity=".18"/>
+          <rect x="10" y="18" width="66" height="46" rx="8" fill="#f9fbff" stroke="#b3cafa"/><path d="M10 30H76" stroke="#d5e3f7"/>
+          <circle cx="17" cy="24" r="1.5" fill="#ff8477"/><circle cx="22" cy="24" r="1.5" fill="#ffbd43"/><circle cx="27" cy="24" r="1.5" fill="#57c176"/>
+          <path d="M19 39H59M19 46H45M19 53H34" stroke="#c7dbf6" stroke-width="3.4" stroke-linecap="round"/></g>
+        <path d="M47 45 75 58 62 61 58 73Z" stroke-linejoin="round" stroke="#fff" stroke-width="2.1" fill="#111b34"/>
+        <path d="M95 32 72 39 82 43 87 54Z" stroke-linejoin="round" stroke="#fff" stroke-width="2" fill="#1464fe"/>
+      </svg>
+      <svg class="studioArt xatlas" viewBox="0 0 108 82" aria-hidden="true">
+        <g transform="rotate(8 63 38)"><rect x="25" y="10" width="73" height="51" rx="9" fill="#8466e8"/>
+          <rect x="31" y="17" width="61" height="37" rx="4" fill="#cdbbff"/></g>
+        <g transform="rotate(-6 43 46)">
+          <rect x="8" y="21" width="73" height="52" rx="9" fill="#201568" opacity=".2"/>
+          <rect x="8" y="18" width="73" height="52" rx="9" fill="#212c56" stroke="#fff" stroke-width="2"/>
+          <circle cx="17" cy="26" r="1.6" fill="#ff8477"/><circle cx="23" cy="26" r="1.6" fill="#ffbd43"/><circle cx="29" cy="26" r="1.6" fill="#57c176"/>
+          <path d="m19 40 9 8-9 8m15 0h12" stroke="#fafcff" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+        </g>
+        <path d="M80 33q3 17 20 20Q83 56 80 73 77 56 60 53q17-3 20-20Z" fill="#5593ff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M62 28q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8Z" fill="#fff"/>
+      </svg>
     </button>
-    <button class="x" id="dismissStudio" aria-label="Hide studio apps" title="Hide studio apps">
+    <div id="studioControls">
+      <div id="studioDots"></div>
+      <button id="studioPause"><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path id="pauseIcon"/></svg></button>
+    </div>
+    <button class="x" id="dismissStudio" aria-label="Close Spotlight" title="Close Spotlight">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg>
     </button>
+  </div>
+  <div class="card" id="studioClosed" hidden>
+    <span role="status">Hidden until restart</span>
+    <button id="undoStudio">Undo</button>
+    <button id="neverStudio">Never show again</button>
   </div>
 
   <footer>
@@ -283,8 +372,31 @@
     <span aria-hidden="true"> · </span><button id="privacy">Privacy</button>
   </footer>
 
-  <!-- Pairing, tucked away behind the link button. -->
   <div class="scrim" id="scrim"></div>
+  <div class="sheet" id="inputSheet" role="dialog" aria-modal="true" aria-labelledby="inputTitle" inert>
+    <div class="sheethead"><span id="inputTitle">Pin inputs</span><button class="x" id="inputClose" aria-label="Close inputs">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
+    <div id="inputTarget"></div>
+    <div class="card">
+      <label class="row">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4" stroke-linecap="round"/></svg>
+        <span class="grow">Mouse &amp; trackpad<span class="pdesc">All pointing devices, including scrolling</span></span>
+        <input id="pinPointer" type="checkbox">
+      </label>
+      <label class="row">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></svg>
+        <span class="grow">Keyboard<span class="pdesc">Typing and shortcuts from all keyboards</span></span>
+        <input id="pinKeyboard" type="checkbox">
+      </label>
+    </div>
+    <div class="pdesc" id="inputSource" hidden></div>
+    <div id="inputActions">
+      <button class="btn" id="returnInputs" hidden>Return all inputs</button>
+      <button class="btn primary" id="applyInputs" disabled>Pin inputs</button>
+    </div>
+    <div class="sheethint" id="inputHint" role="status"></div>
+  </div>
+  <!-- Pairing, tucked away behind the link button. -->
   <div class="sheet" id="sheet" inert>
     <div class="sheethead"><span>Pairing</span><button class="x" id="sheetClose" title="Close">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
@@ -364,11 +476,160 @@
   let S = null, walls = {}, ready = false, sentHeight = 0;
 
   $('power').onclick = () => send('login', !S?.login);
+  const shortcut = s => s.os === 'mac' ? 'Control + Option + Esc' : 'Ctrl + Alt + Esc';
+  const hasInputs = group => !!(group?.pointer || group?.keyboard);
+  const pinned = s => hasInputs(s.sending) || hasInputs(s.receiving);
+  let inputTicket, submittedAt = 0;
+  const selection = () => ({ pointer: $('pinPointer').checked, keyboard: $('pinKeyboard').checked });
+  function renderInputs(s, reset = false) {
+    const enabled = !!(s.peer && s.input_ticket);
+    if (inputTicket !== s.input_ticket) {
+      inputTicket = s.input_ticket;
+      submittedAt = 0;
+      reset = true;
+    }
+    if (reset && !submittedAt) {
+      $('pinPointer').checked = !!s.sending?.pointer;
+      $('pinKeyboard').checked = !!s.sending?.keyboard;
+    }
+    const pending = submittedAt && Date.now() - submittedAt < 4000;
+    const chosen = selection();
+    const same = chosen.pointer === !!s.sending?.pointer && chosen.keyboard === !!s.sending?.keyboard;
+    $('inputs').classList.toggle('on', pinned(s));
+    $('inputTarget').textContent = enabled
+      ? 'Send from this ' + (s.os === 'mac' ? 'Mac' : 'PC') + ' to ' + s.peer
+      : s.peer ? 'Update MagicInput on both computers to pin inputs.' : 'Connect another computer to pin inputs.';
+    $('inputSource').hidden = !hasInputs(s.receiving);
+    if (hasInputs(s.receiving)) {
+      const group = s.receiving.pointer ? (s.receiving.keyboard ? 'pointer and keyboard' : 'pointer') : 'keyboard';
+      $('inputSource').textContent = 'Receiving the ' + group + ' from ' + s.peer + '.';
+    }
+    $('pinPointer').disabled = $('pinKeyboard').disabled = !enabled || !!pending;
+    $('returnInputs').hidden = !pinned(s);
+    $('returnInputs').disabled = !!pending;
+    $('applyInputs').disabled = !enabled || same || !!pending;
+    $('applyInputs').textContent = hasInputs(s.sending) ? 'Apply changes' : 'Pin inputs';
+    $('inputHint').textContent = pending ? 'Applying…' : submittedAt ? 'No response. Try again.'
+      : !s.peer ? 'All inputs stay on their own computer while offline.'
+      : !enabled ? 'You can still switch computers at the screen edge.'
+      : 'Pinned inputs work only there. Edge switching pauses until you disconnect or press ' + shortcut(s) + '.';
+  }
+  const inputs = on => {
+    const wasOpen = !$('inputSheet').inert;
+    $('panel').classList.toggle('inputs', on);
+    for (const el of document.querySelectorAll('#panel > :not(.sheet):not(.scrim)')) el.inert = on;
+    $('inputSheet').inert = !on;
+    $('inputs').setAttribute('aria-expanded', String(on));
+    if (on) {
+      renderInputs(S, true);
+      $('inputClose').focus({ preventScroll: true });
+    } else if (wasOpen) $('inputs').focus({ preventScroll: true });
+  };
+  $('inputSheet').onkeydown = e => {
+    if (e.key !== 'Tab') return;
+    const controls = [...$('inputSheet').querySelectorAll('button:enabled:not([hidden]), input:enabled')];
+    const first = controls[0], last = controls[controls.length - 1];
+    if (e.target === (e.shiftKey ? first : last)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+  };
+  function applyInputs(returnAll) {
+    if (!inputTicket) return;
+    submittedAt = Date.now();
+    send('pin_inputs', { ticket: inputTicket, send: selection(), return_all: returnAll });
+    renderInputs(S);
+  }
+  $('inputs').onclick = () => inputs(true);
+  $('inputClose').onclick = () => inputs(false);
+  $('pinPointer').onchange = $('pinKeyboard').onchange = () => renderInputs(S);
+  $('returnInputs').onclick = () => applyInputs(true);
+  $('applyInputs').onclick = () => applyInputs(false);
   $('auto').onclick = () => send('auto');
   $('agentToggle').onclick = () => send('show_agent_screens', !S.show_agent_screens);
-  $('studioLink').onclick = () => send('studio_apps');
-  $('dismissStudio').onclick = () => send('hide_studio_apps', true);
-  $('showStudio').onchange = () => send('hide_studio_apps', !$('showStudio').checked);
+  // The native panel supplies a tick once a second. Keep the rotation and temporary
+  // dismissal in this webview, which survives closing the menu until the app quits.
+  const studio = $('studio');
+  const cardDuration = 12000;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let studioCards = [], studioIndex = 0, nextCardAt = 0;
+  let dismissedForSession = false, studioPaused = reducedMotion.matches;
+  function resizePanel() {
+    if (sentHeight && $('panel').offsetHeight !== sentHeight) send('resize', sentHeight = $('panel').offsetHeight);
+  }
+  function selectCard(index) {
+    studioIndex = index % studioCards.length;
+    const card = studioCards[studioIndex];
+    studio.dataset.id = card.id;
+    $('studioTitle').textContent = card.title;
+    $('studioCaption').textContent = card.caption;
+    $('studioLink').title = card.title + ' · Open in browser';
+    for (const [i, dot] of [...$('studioDots').children].entries()) dot.setAttribute('aria-current', String(i === studioIndex));
+    nextCardAt = performance.now() + cardDuration;
+  }
+  function updatePause() {
+    const label = studioPaused ? 'Resume Spotlight' : 'Pause Spotlight';
+    $('studioPause').title = label;
+    $('studioPause').setAttribute('aria-label', label);
+    $('pauseIcon').setAttribute('d', studioPaused ? 'M3 1 11 6 3 11Z' : 'M2 1h3v10H2ZM7 1h3v10H7Z');
+    nextCardAt = performance.now() + cardDuration;
+  }
+  function renderStudio(s) {
+    const available = !s.license && s.update.state !== 'store' && !!s.promotions?.length;
+    const wasHidden = studio.hidden;
+    $('studioRow').hidden = !available;
+    $('showStudio').checked = !s.hide_studio_apps && !dismissedForSession;
+    studio.hidden = !available || !$('showStudio').checked;
+    if (!available || s.hide_studio_apps) $('studioClosed').hidden = true;
+    if (studio.hidden) return;
+    if (!studioCards.length) {
+      studioCards = s.promotions;
+      $('studioControls').hidden = studioCards.length < 2;
+      for (const [i, card] of studioCards.entries()) {
+        const dot = document.createElement('button');
+        dot.title = 'Show ' + card.title;
+        dot.setAttribute('aria-label', dot.title);
+        dot.onclick = () => { selectCard(i); resizePanel(); };
+        $('studioDots').append(dot);
+      }
+      selectCard(0);
+      updatePause();
+    }
+    if (studioPaused || studioCards.length < 2) return;
+    const reading = studio.matches(':hover') || studio.querySelector(':focus-visible') || $('studioLink').matches(':focus');
+    if (wasHidden || document.hidden || reading || drag || document.querySelector('.sheet:not([inert])')) {
+      nextCardAt = performance.now() + cardDuration;
+    } else if (performance.now() >= nextCardAt) selectCard(studioIndex + 1);
+  }
+  reducedMotion.addEventListener('change', e => { studioPaused = e.matches; updatePause(); });
+  $('studioPause').onclick = () => { studioPaused = !studioPaused; updatePause(); };
+  $('studioLink').onclick = () => { if (!studio.hidden) send('studio_apps', studio.dataset.id); };
+  $('dismissStudio').onclick = () => {
+    dismissedForSession = true;
+    studio.hidden = true;
+    $('studioClosed').hidden = false;
+    $('showStudio').checked = false;
+    resizePanel();
+    $('undoStudio').focus({ preventScroll: true });
+  };
+  $('undoStudio').onclick = () => {
+    dismissedForSession = false;
+    $('studioClosed').hidden = true;
+    renderStudio(S);
+    resizePanel();
+    $('studioLink').focus({ preventScroll: true });
+  };
+  $('neverStudio').onclick = () => {
+    $('studioClosed').hidden = true;
+    send('hide_studio_apps', true);
+    resizePanel();
+    $('privacy').focus({ preventScroll: true });
+  };
+  $('showStudio').onchange = () => {
+    dismissedForSession = false;
+    $('studioClosed').hidden = true;
+    send('hide_studio_apps', !$('showStudio').checked);
+  };
   $('shareUsage').onchange = () => send('share_usage', $('shareUsage').checked);
   const privacy = on => {
     $('panel').classList.toggle('privacy', on);
@@ -401,7 +662,7 @@
   $('updateAction').onclick = () => send(S.update.state === 'available' ? 'update' : 'check_update');
   $('checkUpdates').onchange = () => send('check_updates', $('checkUpdates').checked);
   $('usheetClose').onclick = () => updates(false);
-  $('scrim').onclick = () => { pairing(false); licensing(false); updates(false); privacy(false); };
+  $('scrim').onclick = () => { pairing(false); licensing(false); updates(false); privacy(false); inputs(false); };
   const PHINT = 'One license covers all your computers.';
   $('plink').onclick = () => licensing(true);
   $('report').onclick = () => send('report');
@@ -424,6 +685,7 @@
     else if ($('panel').classList.contains('licensing')) licensing(false);
     else if ($('panel').classList.contains('updates')) updates(false);
     else if ($('panel').classList.contains('privacy')) privacy(false);
+    else if ($('panel').classList.contains('inputs')) inputs(false);
     else send('close');
   });
 
@@ -572,10 +834,13 @@
   // Shown again (kept hidden in between): refresh and replay the entrance.
   window.reopen = s => {
     $('panel').classList.remove('in');
+    $('studioClosed').hidden = true;
+    if (!studio.hidden && !studioPaused) selectCard(studioIndex + 1);
     pairing(false);
     licensing(false);
     updates(false);
     privacy(false);
+    inputs(false);
     render(s);
     void $('panel').offsetHeight;
     setTimeout(() => $('panel').classList.add('in'), 30);
@@ -601,7 +866,8 @@
       hint = mac ? 'Use the link button to pair a Mac or PC' : 'Use the link button above to pair computers';
     } else {
       dot += ' ok';
-      hint = s.placement ? 'The pointer crosses where the screens touch' : 'Push firmly past the left or right edge';
+      hint = pinned(s) ? 'Edge switching paused while inputs are pinned'
+        : s.placement ? 'The pointer crosses where the screens touch' : 'Push firmly past the left or right edge';
     }
     $('dot').className = dot;
     if ($('status').textContent !== text) $('status').textContent = $('status').title = text;
@@ -609,6 +875,7 @@
     $('power').title = s.login ? 'On, starts at login' : 'Off';
 
     if (!drag) { S = s; view = null; drawArrange(); }
+    renderInputs(s);
     $('auto').classList.toggle('on', !s.placement);
     const agents = s.agent_screens || [];
     const expanded = mac && agents.length > 0 && s.show_agent_screens;
@@ -634,13 +901,10 @@
     // Licensing (footer link and sheet): free for personal use, a key for businesses.
     const plan = { monthly: 'Monthly', yearly: 'Yearly', lifetime: 'Lifetime' }[s.license] || s.license;
     const label = s.license ? 'Business license' : 'Free for personal use';
-    $('escHint').textContent = (mac ? '⌃⌥Esc' : 'Ctrl+Alt+Esc') + ' brings the pointer home';
+    $('escHint').textContent = (mac ? '⌃⌥Esc' : 'Ctrl+Alt+Esc') + (pinned(s) ? ' returns all inputs' : ' brings the pointer home');
     $('plink').textContent = label;
     const { state, version } = s.update;
-    const personal = !s.license && state !== 'store';
-    $('studio').hidden = !personal || !!s.hide_studio_apps;
-    $('studioRow').hidden = !personal;
-    $('showStudio').checked = !s.hide_studio_apps;
+    renderStudio(s);
     $('usageRow').hidden = !s.usage_available;
     $('usageOff').hidden = !!s.usage_available;
     $('shareUsage').checked = !!s.share_usage;
@@ -662,8 +926,7 @@
     $('buy').style.display = s.license ? 'none' : '';
     if (!$('licInput').value) $('pHint').textContent = PHINT + ' v' + s.version;
 
-    // Keep the full panel visible when the optional agent row appears or disappears.
-    if (sentHeight && $('panel').offsetHeight !== sentHeight) send('resize', sentHeight = $('panel').offsetHeight);
+    resizePanel();
     if (!ready) {
       ready = true;
       // Measure once fonts are in (they change the height). Timers, not animation frames: the

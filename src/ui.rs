@@ -265,11 +265,21 @@ pub fn run(background: bool) {
                 match m["t"].as_str().unwrap_or("") {
                     "side" => save(|c| c.peer_side = v.as_str().and_then(crate::proto::Side::parse)),
                     "swap" => save(|c| c.swap_ctrl_cmd = v.as_bool().unwrap_or(true)),
+                    "pin_inputs" => {
+                        if let Ok(request) = serde_json::from_value::<config::InputRequest>(v.clone())
+                            && status::read().and_then(|s| s.input_ticket).as_ref() == Some(&request.ticket)
+                        {
+                            save(|c| c.input_request = Some(request));
+                        }
+                    }
                     "clipboard" => save(|c| c.clipboard = v.as_bool().unwrap_or(true)),
                     "show_agent_screens" => save(|c| c.show_agent_screens = v.as_bool().unwrap_or(false)),
                     "hide_studio_apps" => save(|c| c.hide_studio_apps = v.as_bool().unwrap_or(true)),
-                    "studio_apps" if !store && show_studio_apps(&Config::load()) => {
-                        open_url("https://bullfighterstudio.com/more-projects");
+                    "studio_apps" if shown => {
+                        let c = Config::load();
+                        if let Some(url) = promotion_url(store, c.hide_studio_apps, crate::license::verify(&c.license).is_some(), v) {
+                            open_url(url);
+                        }
                     }
                     "share_usage" if crate::usage::available() => save(|c| c.share_usage = v.as_bool().unwrap_or(false)),
                     "mouse_speed" => save(|c| c.mouse_speed = v.as_f64().unwrap_or(1.0).clamp(0.25, 3.0)),
@@ -586,12 +596,24 @@ fn status_line(st: &Option<status::Status>) -> String {
         return "Permissions needed".into();
     }
     match &s.peer {
+        Some(p) if s.sending.any() && s.receiving.any() => format!("Exchanging inputs with {p}"),
+        Some(p) if s.sending.any() => format!("{} pinned to {p}", input_names(s.sending)),
+        Some(p) if s.receiving.any() => format!("{} from {p}", input_names(s.receiving)),
         Some(p) if s.controlling => format!("Controlling {p}"),
         Some(p) if s.controlled => format!("{p} is in control"),
         Some(p) if s.keyboard_to_peer => format!("Keyboard typing on {p}"),
         Some(p) => format!("Connected to {p}"),
         None if s.last_peer.is_some() => "Offline · Reconnecting…".into(),
         None => "Searching for a computer…".into(),
+    }
+}
+
+fn input_names(inputs: crate::proto::Inputs) -> &'static str {
+    match (inputs.pointer, inputs.keyboard) {
+        (true, true) => "Pointer and keyboard",
+        (true, false) => "Pointer",
+        (false, true) => "Keyboard",
+        (false, false) => "",
     }
 }
 
@@ -790,8 +812,40 @@ fn move_display(id: u32, x: f64, y: f64) {
     }
 }
 
-fn show_studio_apps(c: &Config) -> bool {
-    !c.hide_studio_apps && crate::license::verify(&c.license).is_none()
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Promotion {
+    id: String,
+    title: String,
+    caption: String,
+    #[serde(skip_serializing)]
+    url: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Promotions {
+    spotlight: Vec<Promotion>,
+}
+
+fn promotions(store: bool, licensed: bool) -> &'static [Promotion] {
+    if store || licensed {
+        return &[];
+    }
+    static CARDS: std::sync::LazyLock<Vec<Promotion>> = std::sync::LazyLock::new(|| {
+        toml::from_str::<Promotions>(include_str!("../assets/promotions.toml"))
+            .map(|p| p.spotlight).unwrap_or_default()
+    });
+    &CARDS
+}
+
+// Resolve the clicked id against the same bundled list. The webview cannot supply a URL.
+fn promotion_url(store: bool, hidden: bool, licensed: bool, id: &Value) -> Option<&'static str> {
+    if hidden {
+        return None;
+    }
+    let id = id.as_str()?;
+    let card = promotions(store, licensed).iter().find(|c| c.id == id)?;
+    let uri = card.url.parse::<wry::http::Uri>().ok()?;
+    (uri.scheme_str() == Some("https") && uri.host().is_some_and(|host| !host.is_empty())).then_some(&card.url)
 }
 
 fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release: &update::State) -> String {
@@ -818,6 +872,8 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         })
         .collect();
     let peer = peer_bounds(st);
+    let license = crate::license::verify(&c.license).map(|l| l.plan);
+    let cards = promotions(matches!(release, update::State::Store), license.is_some());
     let placement = placement_here(&c, &mine, st).map(|p| json!({ "side": format!("{:?}", p.side).to_lowercase(), "offset": p.offset, "length": p.length }));
     json!({
         "os": if cfg!(target_os = "macos") { "mac" } else { "windows" },
@@ -825,6 +881,7 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         "update": release,
         "check_updates": c.check_updates,
         "hide_studio_apps": c.hide_studio_apps,
+        "promotions": cards,
         "usage_available": crate::usage::available(),
         "share_usage": c.share_usage,
         "name": c.name,
@@ -841,8 +898,11 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         "status": status_line(st),
         "peer": st.as_ref().and_then(|s| s.peer.clone()),
         "peer_os": st.as_ref().and_then(|s| s.peer_os.clone()),
+        "input_ticket": st.as_ref().and_then(|s| s.input_ticket.as_ref()),
+        "sending": st.as_ref().map(|s| s.sending).unwrap_or_default(),
+        "receiving": st.as_ref().map(|s| s.receiving).unwrap_or_default(),
         "last_peer": st.as_ref().and_then(|s| s.last_peer.as_ref()),
-        "license": crate::license::verify(&c.license).map(|l| l.plan),
+        "license": license,
         "screens": screens,
         "agent_screens": names.agents,
         "show_agent_screens": c.show_agent_screens,
@@ -856,6 +916,30 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
 mod tests {
     use super::*;
     use crate::status::{LastPeer, Status};
+
+    #[test]
+    fn spotlight_resolves_each_displayed_id_to_its_own_bundled_page() {
+        let cards = promotions(false, false);
+        assert_eq!(cards.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["usagebar", "ucu", "xatlas"]);
+        for card in cards {
+            assert!(!card.title.trim().is_empty() && !card.caption.trim().is_empty());
+            assert!(json!(card).get("url").is_none());
+            assert_eq!(promotion_url(false, false, false, &json!(card.id)), Some(card.url.as_str()));
+        }
+        for invalid in [json!("https://example.org/"), json!("missing"), json!(0), Value::Null] {
+            assert_eq!(promotion_url(false, false, false, &invalid), None);
+        }
+    }
+
+    #[test]
+    fn only_visible_personal_direct_download_cards_can_open_links() {
+        assert!(promotions(false, true).is_empty());
+        assert!(promotions(true, false).is_empty());
+        let id = json!("usagebar");
+        assert_eq!(promotion_url(true, false, false, &id), None);
+        assert_eq!(promotion_url(false, true, false, &id), None);
+        assert_eq!(promotion_url(false, false, true, &id), None);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -899,5 +983,17 @@ mod tests {
         assert_eq!(status_line(&Some(Status { controlling: true, ..connected.clone() })), "Controlling PC");
         assert_eq!(status_line(&Some(Status { controlled: true, ..connected.clone() })), "PC is in control");
         assert_eq!(status_line(&Some(Status { keyboard_to_peer: true, ..connected })), "Keyboard typing on PC");
+    }
+
+    #[test]
+    fn pinned_status_distinguishes_the_source_and_destination() {
+        use crate::proto::Inputs;
+        let mut s = Status { peer: Some("Studio".into()), ..Default::default() };
+        s.receiving.pointer = true;
+        assert_eq!(status_line(&Some(s.clone())), "Pointer from Studio");
+        s.sending.keyboard = true;
+        assert_eq!(status_line(&Some(s.clone())), "Exchanging inputs with Studio");
+        s.receiving = Inputs::default();
+        assert_eq!(status_line(&Some(s)), "Keyboard pinned to Studio");
     }
 }
