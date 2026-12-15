@@ -47,7 +47,7 @@ For an existing Homebrew installation, run `brew update` followed by `brew upgra
 <details>
 <summary>Update an existing installation</summary>
 
-Version 0.9.1 works with 0.9.0 and 0.8.0. Update both computers if either runs an earlier version. Replace the Mac app or rerun Windows Setup to keep your settings. If the old Mac app is still running, sign out and back in to restart sharing.
+Update **both computers to 0.10.0 or later** to pin inputs. Automatic edge switching still works with 0.9.x and 0.8.0. Replace the Mac app or rerun Windows Setup to keep your settings. If the old Mac app is still running, sign out and back in to restart sharing.
 
 </details>
 
@@ -57,7 +57,7 @@ Version 0.9.1 works with 0.9.0 and 0.8.0. Update both computers if either runs a
 2. Open MagicInput on both computers. Click the **link icon** on one, then enter its code on the other and click **Pair**.
 3. Once the panel says **Connected**, push the pointer firmly past the left or right edge. For a precise crossing point, drag the other computer into position under **Displays**.
 
-Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows.
+Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows. You can also [shake the mouse or swipe the trackpad side to side](docs/USAGE.md#if-the-pointer-gets-stuck) to return.
 
 <p align="center">
   <picture>
@@ -68,6 +68,7 @@ Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + 
 
 ## Using MagicInput
 
+- **[Pin inputs](docs/USAGE.md#pin-inputs)** lets you leave a mouse plugged into your PC and use it only on your Mac, or use your Mac trackpad and keyboard only on Windows. Open **Inputs** on the computer they're attached to. Both computers need a build with this feature.
 - **Two Macs** keep their usual shortcuts. If Universal Control competes for the same edge, turn off pointer sharing in **System Settings → Displays → Advanced** on both Macs.
 - **Mac and Windows** translate ⌘ to Ctrl for shortcuts such as copy and paste. Toggle **⌘ as Ctrl** to change this. When you control the PC, files AirDropped to your Mac can continue to the PC’s Downloads folder.
 - **[Universal Clipboard](docs/USAGE.md#copying-from-an-iphone-or-ipad)** stays available for iPhone and iPad pastes. MagicInput leaves items marked as remote on the Mac clipboard alone.
@@ -81,7 +82,9 @@ Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + 
 
 Pairing and sharing work over local Wi-Fi or Ethernet, even when your internet is down. Keystrokes, pointer movements, clipboard text and forwarded files travel directly between your computers over an encrypted connection.
 
-**This release sends no usage counts.** The personal edition’s studio link loads no remote content until clicked. Dismiss it with × or restore it under **Privacy**.
+**This release sends no usage counts.** The personal edition includes a Spotlight card below the speed controls. All artwork and text are bundled with MagicInput. A project page opens only when you click its card. Business licenses and store installs hide Spotlight.
+
+Spotlight cycles through Usagebar, Universal Computer Use and xAtlas. Use the dots to pick a project or the pause button to stop rotation. Click **×** to hide Spotlight until MagicInput restarts. Choose **Never show again** to keep it hidden across restarts. You can restore it under **Privacy**.
 
 Update checks contact GitHub on request or when enabled. Business subscriptions check for renewal with Bullfighter Studio. [Security policy](SECURITY.md) · [How the connection works](docs/ARCHITECTURE.md)
 

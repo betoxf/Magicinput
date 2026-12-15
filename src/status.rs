@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
+use crate::proto::Inputs;
 
 /// Display details for the panel while reconnecting. Never a live input destination.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -26,8 +27,12 @@ pub struct Status {
     pub side: Option<String>,
     pub controlling: bool,
     pub controlled: bool,
-    /// This computer's keyboard is typing on the other computer (it was clicked last).
+    /// This computer's keyboard follows a click or is pinned to the other computer.
     pub keyboard_to_peer: bool,
+    /// Available only on a live connection with a peer that supports input pinning.
+    pub input_ticket: Option<String>,
+    pub sending: Inputs,
+    pub receiving: Inputs,
     /// The business license plan on this computer, if one is activated.
     pub license: Option<String>,
     /// The service is running but waiting for macOS permissions.
@@ -54,6 +59,10 @@ pub fn publish_loop(core: &crate::core::Core) {
     let mut written = 0u64;
     let mut usage = crate::usage::Counter::default();
     loop {
+        #[cfg(target_os = "macos")]
+        if core.is_remote() && let Some(reason) = crate::platform::recovery_request() {
+            core.emergency_home(reason);
+        }
         let mut s = core.status();
         s.updated = last.updated;
         let t = now();
@@ -125,6 +134,8 @@ pub fn report(cfg: &mut Config, json: bool) {
         "In System Settings → Privacy & Security, turn on MagicInput under both Accessibility and Input Monitoring. It starts by itself once both are on.".to_string()
     } else if service == "not_running" {
         format!("Start it again: {cmd} install")
+    } else if let Some(s) = &st && (s.sending.any() || s.receiving.any()) {
+        "Inputs are pinned. Open Inputs to change them, or press Control+Option+Esc on Mac or Ctrl+Alt+Esc on Windows to return all inputs.".into()
     } else if let Some(peer) = &connected {
         let mut s = format!("All set: connected to {peer}. Move the pointer off the edge of the screen toward it (in Auto mode, push firmly past the left or right edge).");
         if cfg!(target_os = "macos") && st.as_ref().and_then(|s| s.peer_os.as_deref()) == Some("Mac") {
@@ -155,6 +166,8 @@ pub fn report(cfg: &mut Config, json: bool) {
             "pairing_code": cfg.code,
             "business_license": crate::license::verify(&cfg.license).map(|l| l.plan),
             "connected_to": connected,
+            "sending": st.as_ref().map(|s| s.sending).unwrap_or_default(),
+            "receiving": st.as_ref().map(|s| s.receiving).unwrap_or_default(),
             "role": role,
             "nearby": nearby.iter().map(|n| serde_json::json!({ "name": n.name, "address": n.address, "compatible": n.compatible })).collect::<Vec<_>>(),
             "next_step": next,
