@@ -274,8 +274,13 @@ pub fn run(background: bool) {
                     "clipboard" => save(|c| c.clipboard = v.as_bool().unwrap_or(true)),
                     "show_agent_screens" => save(|c| c.show_agent_screens = v.as_bool().unwrap_or(false)),
                     "hide_studio_apps" => save(|c| c.hide_studio_apps = v.as_bool().unwrap_or(true)),
-                    "studio_apps" if !store && show_studio_apps(&Config::load()) => {
-                        open_url("https://bullfighterstudio.com/more-projects");
+                    "studio_apps" => {
+                        let c = Config::load();
+                        if !c.hide_studio_apps
+                            && let Some(card) = promotion(store, crate::license::verify(&c.license).is_some())
+                        {
+                            open_url(&card.url);
+                        }
                     }
                     "share_usage" if crate::usage::available() => save(|c| c.share_usage = v.as_bool().unwrap_or(false)),
                     "mouse_speed" => save(|c| c.mouse_speed = v.as_f64().unwrap_or(1.0).clamp(0.25, 3.0)),
@@ -806,8 +811,34 @@ fn move_display(id: u32, x: f64, y: f64) {
     }
 }
 
-fn show_studio_apps(c: &Config) -> bool {
-    !c.hide_studio_apps && crate::license::verify(&c.license).is_none()
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Promotion {
+    title: String,
+    caption: String,
+    icon: String,
+    #[serde(skip_serializing)]
+    url: String,
+}
+
+// The webview gets plain text and a local icon name. Never accept a link from IPC.
+fn bundled_promotion(os: &str) -> Option<Promotion> {
+    let mut cards: std::collections::HashMap<String, Promotion> =
+        toml::from_str(include_str!("../assets/promotions.toml")).ok()?;
+    let card = cards.remove(os)?;
+    let uri = card.url.parse::<wry::http::Uri>().ok()?;
+    if uri.scheme_str() != Some("https") || uri.host().is_none_or(str::is_empty) || card.title.trim().is_empty() {
+        return None;
+    }
+    Some(card)
+}
+
+fn promotion(store: bool, licensed: bool) -> Option<&'static Promotion> {
+    if store || licensed {
+        return None;
+    }
+    static CARD: std::sync::LazyLock<Option<Promotion>> =
+        std::sync::LazyLock::new(|| bundled_promotion(std::env::consts::OS));
+    CARD.as_ref()
 }
 
 fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release: &update::State) -> String {
@@ -834,6 +865,8 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         })
         .collect();
     let peer = peer_bounds(st);
+    let license = crate::license::verify(&c.license).map(|l| l.plan);
+    let card = promotion(matches!(release, update::State::Store), license.is_some());
     let placement = placement_here(&c, &mine, st).map(|p| json!({ "side": format!("{:?}", p.side).to_lowercase(), "offset": p.offset, "length": p.length }));
     json!({
         "os": if cfg!(target_os = "macos") { "mac" } else { "windows" },
@@ -841,6 +874,7 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         "update": release,
         "check_updates": c.check_updates,
         "hide_studio_apps": c.hide_studio_apps,
+        "promotion": card,
         "usage_available": crate::usage::available(),
         "share_usage": c.share_usage,
         "name": c.name,
@@ -861,7 +895,7 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         "sending": st.as_ref().map(|s| s.sending).unwrap_or_default(),
         "receiving": st.as_ref().map(|s| s.receiving).unwrap_or_default(),
         "last_peer": st.as_ref().and_then(|s| s.last_peer.as_ref()),
-        "license": crate::license::verify(&c.license).map(|l| l.plan),
+        "license": license,
         "screens": screens,
         "agent_screens": names.agents,
         "show_agent_screens": c.show_agent_screens,
@@ -875,6 +909,25 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
 mod tests {
     use super::*;
     use crate::status::{LastPeer, Status};
+
+    #[test]
+    fn studio_cards_are_bundled_and_keep_links_out_of_the_webview() {
+        for os in ["macos", "windows"] {
+            let card = bundled_promotion(os).unwrap();
+            assert!(!card.caption.trim().is_empty());
+            assert!(matches!(card.icon.as_str(), "apps" | "cursors"));
+            assert!(json!(card).get("url").is_none());
+        }
+        assert!(bundled_promotion("unknown").is_none());
+    }
+
+    #[test]
+    fn only_personal_direct_downloads_offer_a_studio_card() {
+        assert!(promotion(false, false).is_some());
+        assert!(promotion(false, true).is_none());
+        assert!(promotion(true, false).is_none());
+        assert!(promotion(true, true).is_none());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

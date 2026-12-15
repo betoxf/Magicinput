@@ -209,12 +209,15 @@
   input[type=checkbox] { margin: 0; accent-color: var(--accent); }
   .row[hidden] { display: none; }
   #studio:not([hidden]) { display: flex; align-items: center; padding-right: 9px; }
-  #studioLink { display: flex; flex: 1; align-items: center; gap: 9px; text-align: left; border: 0;
+  #studioLink { display: flex; flex: 1; min-width: 0; align-items: center; gap: 9px; text-align: left; border: 0;
     padding: 9px 11px; background: none; font: 550 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--text); }
+  #studioLink > span { overflow-wrap: anywhere; }
   #studioLink:hover .studioArrow { color: var(--text); transform: translate(1px,-1px); }
-  .studioMark { width: 28px; height: 28px; border-radius: 8px; color: var(--on-accent); background: var(--accent); padding: 5px; }
-  .studioArrow { margin-left: auto; width: 15px; color: var(--muted); transition: transform .15s; }
-  #studioLink small { display: block; color: var(--muted); font-size: 10.5px; font-weight: 400; }
+  .studioMark { width: 30px; height: 30px; flex: none; border-radius: 8px; color: var(--on-accent); background: var(--accent); padding: 6px; }
+  .studioMark.cursors { background: linear-gradient(145deg, #30394c, #0a0e19); padding: 3px; }
+  #studioLink:not([data-icon=cursors]) .cursors, #studioLink[data-icon=cursors] .apps { display: none; }
+  .studioArrow { margin-left: auto; flex: none; width: 15px; color: var(--muted); transition: transform .15s; }
+  #studioLink small { display: block; color: var(--muted); font-size: 11px; font-weight: 400; text-wrap: balance; }
   #updateState { font-size: 12px; font-weight: 550; }
 </style>
 </head>
@@ -279,9 +282,13 @@
   </div>
 
   <div class="card" id="studio" hidden>
-    <button id="studioLink" title="Browse Bullfighter Studio apps in your browser">
-      <svg class="studioMark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="8" height="8" rx="2.5"/><rect x="2" y="14" width="8" height="8" rx="2.5"/><rect x="13" y="14" width="8" height="8" rx="2.5"/><path d="M17 0Q18 5 23 6Q18 7 17 12Q16 7 11 6Q16 5 17 0Z"/></svg>
-      <span>Explore more apps<small>From Bullfighter Studio</small></span>
+    <button id="studioLink">
+      <svg class="studioMark apps" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="8" height="8" rx="2.5"/><rect x="2" y="14" width="8" height="8" rx="2.5"/><rect x="13" y="14" width="8" height="8" rx="2.5"/><path d="M17 0Q18 5 23 6Q18 7 17 12Q16 7 11 6Q16 5 17 0Z"/></svg>
+      <svg class="studioMark cursors" viewBox="0 0 24 24" stroke-linejoin="round" stroke-width="1.6" aria-hidden="true">
+        <path d="M3 8 16 14 10 15.5 8 21Z" fill="white" stroke="white"/>
+        <path d="M21 3 11 6.5 16.5 8 18 13Z" fill="#68b6ff" stroke="#68b6ff"/>
+      </svg>
+      <span><span id="studioTitle"></span><small id="studioCaption"></small></span>
       <svg class="studioArrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9"/></svg>
     </button>
     <button class="x" id="dismissStudio" aria-label="Hide studio apps" title="Hide studio apps">
@@ -744,7 +751,13 @@
     $('escHint').textContent = (mac ? '⌃⌥Esc' : 'Ctrl+Alt+Esc') + (pinned(s) ? ' returns all inputs' : ' brings the pointer home');
     $('plink').textContent = label;
     const { state, version } = s.update;
-    const personal = !s.license && state !== 'store';
+    const personal = !s.license && state !== 'store' && !!s.promotion;
+    if (personal) {
+      $('studioTitle').textContent = s.promotion.title;
+      $('studioCaption').textContent = s.promotion.caption;
+      $('studioLink').dataset.icon = s.promotion.icon;
+      $('studioLink').title = s.promotion.title + ' · Open in browser';
+    }
     $('studio').hidden = !personal || !!s.hide_studio_apps;
     $('studioRow').hidden = !personal;
     $('showStudio').checked = !s.hide_studio_apps;
