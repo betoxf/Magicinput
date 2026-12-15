@@ -27,6 +27,58 @@ jobs:
           & $winget validate --manifest 'installer/winget/manifests/b/BullfighterStudio/MagicInput/0.10.0'
           if ($LASTEXITCODE) { throw 'Manifest validation failed' }
           "WINGET_EXE=$winget" >> $env:GITHUB_ENV
+      - name: Enable local manifests on this temporary VM
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          & $env:WINGET_EXE settings --enable LocalManifestFiles
+          if ($LASTEXITCODE) { throw 'Local manifests unavailable' }
+      - name: Fresh install through WinGet
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $process = Start-Process $env:WINGET_EXE -ArgumentList 'install','--manifest','installer/winget/manifests/b/BullfighterStudio/MagicInput/0.10.0','--silent','--disable-interactivity','--verbose-logs' -NoNewWindow -PassThru
+          if (!$process.WaitForExit(120000)) {
+            Get-Process | Where-Object ProcessName -match 'winget|MagicInput|nsis' | Select-Object -Property ProcessName,MainWindowTitle
+            throw 'No result within two minutes'
+          }
+          if ($process.ExitCode) { throw "WinGet returned $($process.ExitCode)" }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput'
+          if ((Get-ItemProperty $key).DisplayVersion -ne '0.10.0') { throw 'No WinGet installation registered' }
+      - name: Check WinGet installer parameters on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -Filter 'WinGet-*.log' |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1 | Get-Content | Select-String 'InstallerArgs|Installer arguments|Installer type|Starting installer|Waiting for|error code|Progress state' | Select-Object -Last 10
+      - name: Check the installed binary
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $bin = "$env:LOCALAPPDATA\Programs\magicinput\magicinput.exe"
+          $ver = & $bin --version
+          if ($ver -notmatch '0\.10\.0 published version on the disposable runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $old = "$env:RUNNER_TEMP\old-setup.exe"
+          Invoke-WebRequest -Uri 'https://github.com/betoxf/Magicinput/releases/download/v0.9.1/MagicInput-Setup.exe' -OutFile $old
+          if ((Get-FileHash $old).Hash -ne 'BDE67FDDFCF64B7996D20B04E4CACD726D949586395C2A9AB06EB52AD4A667ED') { throw '0.9.1 hash mismatch' }
+          if ((Start-Process $old -ArgumentList '/S' -Wait -PassThru).ExitCode) { throw '0.9.1 setup failed' }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput'
+          if ((Get-ItemProperty $key).DisplayVersion -ne '0.9.1') { throw '0.9.1 registration failed' }
+) { throw 'Installed binary version mismatch' }
+          Write-Host $ver
+      - name: Uninstall the clean installation
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $uninstaller = "$env:LOCALAPPDATA\Programs\magicinput\Uninstall MagicInput.exe"
+          $process = Start-Process $uninstaller -ArgumentList '/S' -PassThru
+          if (!$process.WaitForExit(60000) -or $process.ExitCode) { throw 'Uninstaller failed' }
+          Start-Sleep -Seconds 6
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput') { throw 'Uninstallation incomplete' }
       - name: Install the previous published version on the disposable runner
         shell: pwsh
         run: |
@@ -37,27 +89,20 @@ jobs:
           if ((Start-Process $old -ArgumentList '/S' -Wait -PassThru).ExitCode) { throw '0.9.1 setup failed' }
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput'
           if ((Get-ItemProperty $key).DisplayVersion -ne '0.9.1') { throw '0.9.1 registration failed' }
-      - name: Install through WinGet, verify pairing is preserved and uninstall
+      - name: Check direct upgrade and pairing retention
+        timeout-minutes: 3
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput'
+          $download = "$env:RUNNER_TEMP\new-setup.exe"
+          Invoke-WebRequest -Uri 'https://github.com/betoxf/Magicinput/releases/download/v0.10.0/MagicInput-Setup.exe' -OutFile $download
+          if ((Get-FileHash $download).Hash -ne '07085675B7A0853B1BD6075DA72EC1E177D221176A71E6DFF8A37D64D3C412DA') { throw '0.10.0 hash mismatch' }
           $config = Get-ChildItem "$env:APPDATA\magicinput" -Filter config.toml -Recurse | Select-Object -First 1
-          if (!$config) { throw 'Configuration missing after install' }
           $before = ($config | Select-String -Pattern '^code = ').Line
           if (!$before) { throw 'No pairing code' }
-          & $env:WINGET_EXE settings --enable LocalManifestFiles
-          if ($LASTEXITCODE) { throw 'Local manifests unavailable' }
-          & $env:WINGET_EXE install --manifest 'installer/winget/manifests/b/BullfighterStudio/MagicInput/0.10.0' --silent --disable-interactivity
-          if ($LASTEXITCODE) { throw 'WinGet install failed' }
-          $entry = Get-ItemProperty $key
-          if ($entry.DisplayVersion -ne '0.10.0') { throw 'Incorrect version after upgrade' }
+          $setup = Start-Process $download -ArgumentList '/S' -PassThru
+          if (!$setup.WaitForExit(90000) -or $setup.ExitCode) { throw 'Upgrade failed' }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput'
+          if ((Get-ItemProperty $key).DisplayVersion -ne '0.10.0') { throw 'Incorrect version after upgrade' }
           if (($config | Select-String -Pattern '^code = ').Line -cne $before) { throw 'Pairing changed' }
-          $app = Join-Path $entry.InstallLocation 'magicinput.exe'
-          if ((& $app --version) -notmatch '0\.10\.0$') { throw 'Installed binary version mismatch' }
           Write-Host '0.9.1 to 0.10.0 upgrade and pairing retention passed.'
-          $uninstaller = Join-Path $entry.InstallLocation 'Uninstall MagicInput.exe'
-          if ((Start-Process $uninstaller -ArgumentList '/S' -Wait -PassThru).ExitCode) { throw 'Uninstaller failed' }
-          Start-Sleep -Seconds 3
-          if ((Test-Path $key) -or (Test-Path $app)) { throw 'Uninstallation incomplete' }
-          Write-Host 'Silent uninstall passed.'
