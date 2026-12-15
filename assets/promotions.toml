@@ -1,14 +1,19 @@
-# One card per platform in personal, non-store builds. Edit here and rebuild.
-# Keep the caption to one short line. Icons: "cursors" or "apps".
-# Only the native app opens the HTTPS link, and only after a click.
-[macos]
+# Spotlight cards appear in this order on Mac and Windows. Edit here and rebuild.
+# Each id selects local artwork in ui.html. Only the native app gets the URLs.
+[[spotlight]]
+id = "usagebar"
+title = "Usagebar"
+caption = "Track AI limits and reset times in your Mac menu bar."
+url = "https://bullfighterstudio.com/usagebar"
+
+[[spotlight]]
+id = "ucu"
 title = "Universal Computer Use"
-caption = "Let AI work without moving your cursor."
-icon = "cursors"
+caption = "Give your AI its own desktop while you keep working."
 url = "https://github.com/betoxf/universal-computer-use"
 
-[windows]
-title = "Explore more apps"
-caption = "From Bullfighter Studio"
-icon = "apps"
-url = "https://bullfighterstudio.com/more-projects"
+[[spotlight]]
+id = "xatlas"
+title = "xAtlas"
+caption = "Bring your coding agents together in one workspace."
+url = "https://github.com/betoxf/xatlas"

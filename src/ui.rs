@@ -274,12 +274,10 @@ pub fn run(background: bool) {
                     "clipboard" => save(|c| c.clipboard = v.as_bool().unwrap_or(true)),
                     "show_agent_screens" => save(|c| c.show_agent_screens = v.as_bool().unwrap_or(false)),
                     "hide_studio_apps" => save(|c| c.hide_studio_apps = v.as_bool().unwrap_or(true)),
-                    "studio_apps" => {
+                    "studio_apps" if shown => {
                         let c = Config::load();
-                        if !c.hide_studio_apps
-                            && let Some(card) = promotion(store, crate::license::verify(&c.license).is_some())
-                        {
-                            open_url(&card.url);
+                        if let Some(url) = promotion_url(store, c.hide_studio_apps, crate::license::verify(&c.license).is_some(), v) {
+                            open_url(url);
                         }
                     }
                     "share_usage" if crate::usage::available() => save(|c| c.share_usage = v.as_bool().unwrap_or(false)),
@@ -813,32 +811,38 @@ fn move_display(id: u32, x: f64, y: f64) {
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct Promotion {
+    id: String,
     title: String,
     caption: String,
-    icon: String,
     #[serde(skip_serializing)]
     url: String,
 }
 
-// The webview gets plain text and a local icon name. Never accept a link from IPC.
-fn bundled_promotion(os: &str) -> Option<Promotion> {
-    let mut cards: std::collections::HashMap<String, Promotion> =
-        toml::from_str(include_str!("../assets/promotions.toml")).ok()?;
-    let card = cards.remove(os)?;
-    let uri = card.url.parse::<wry::http::Uri>().ok()?;
-    if uri.scheme_str() != Some("https") || uri.host().is_none_or(str::is_empty) || card.title.trim().is_empty() {
-        return None;
-    }
-    Some(card)
+#[derive(serde::Deserialize)]
+struct Promotions {
+    spotlight: Vec<Promotion>,
 }
 
-fn promotion(store: bool, licensed: bool) -> Option<&'static Promotion> {
+fn promotions(store: bool, licensed: bool) -> &'static [Promotion] {
     if store || licensed {
+        return &[];
+    }
+    static CARDS: std::sync::LazyLock<Vec<Promotion>> = std::sync::LazyLock::new(|| {
+        toml::from_str::<Promotions>(include_str!("../assets/promotions.toml"))
+            .map(|p| p.spotlight).unwrap_or_default()
+    });
+    &CARDS
+}
+
+// Resolve the clicked id against the same bundled list. The webview cannot supply a URL.
+fn promotion_url(store: bool, hidden: bool, licensed: bool, id: &Value) -> Option<&'static str> {
+    if hidden {
         return None;
     }
-    static CARD: std::sync::LazyLock<Option<Promotion>> =
-        std::sync::LazyLock::new(|| bundled_promotion(std::env::consts::OS));
-    CARD.as_ref()
+    let id = id.as_str()?;
+    let card = promotions(store, licensed).iter().find(|c| c.id == id)?;
+    let uri = card.url.parse::<wry::http::Uri>().ok()?;
+    (uri.scheme_str() == Some("https") && uri.host().is_some_and(|host| !host.is_empty())).then_some(&card.url)
 }
 
 fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release: &update::State) -> String {
@@ -866,7 +870,7 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         .collect();
     let peer = peer_bounds(st);
     let license = crate::license::verify(&c.license).map(|l| l.plan);
-    let card = promotion(matches!(release, update::State::Store), license.is_some());
+    let cards = promotions(matches!(release, update::State::Store), license.is_some());
     let placement = placement_here(&c, &mine, st).map(|p| json!({ "side": format!("{:?}", p.side).to_lowercase(), "offset": p.offset, "length": p.length }));
     json!({
         "os": if cfg!(target_os = "macos") { "mac" } else { "windows" },
@@ -874,7 +878,7 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         "update": release,
         "check_updates": c.check_updates,
         "hide_studio_apps": c.hide_studio_apps,
-        "promotion": card,
+        "promotions": cards,
         "usage_available": crate::usage::available(),
         "share_usage": c.share_usage,
         "name": c.name,
@@ -911,22 +915,27 @@ mod tests {
     use crate::status::{LastPeer, Status};
 
     #[test]
-    fn studio_cards_are_bundled_and_keep_links_out_of_the_webview() {
-        for os in ["macos", "windows"] {
-            let card = bundled_promotion(os).unwrap();
-            assert!(!card.caption.trim().is_empty());
-            assert!(matches!(card.icon.as_str(), "apps" | "cursors"));
+    fn spotlight_resolves_each_displayed_id_to_its_own_bundled_page() {
+        let cards = promotions(false, false);
+        assert_eq!(cards.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["usagebar", "ucu", "xatlas"]);
+        for card in cards {
+            assert!(!card.title.trim().is_empty() && !card.caption.trim().is_empty());
             assert!(json!(card).get("url").is_none());
+            assert_eq!(promotion_url(false, false, false, &json!(card.id)), Some(card.url.as_str()));
         }
-        assert!(bundled_promotion("unknown").is_none());
+        for invalid in [json!("https://example.org/"), json!("missing"), json!(0), Value::Null] {
+            assert_eq!(promotion_url(false, false, false, &invalid), None);
+        }
     }
 
     #[test]
-    fn only_personal_direct_downloads_offer_a_studio_card() {
-        assert!(promotion(false, false).is_some());
-        assert!(promotion(false, true).is_none());
-        assert!(promotion(true, false).is_none());
-        assert!(promotion(true, true).is_none());
+    fn only_visible_personal_direct_download_cards_can_open_links() {
+        assert!(promotions(false, true).is_empty());
+        assert!(promotions(true, false).is_empty());
+        let id = json!("usagebar");
+        assert_eq!(promotion_url(true, false, false, &id), None);
+        assert_eq!(promotion_url(false, true, false, &id), None);
+        assert_eq!(promotion_url(false, false, true, &id), None);
     }
 
     #[cfg(target_os = "macos")]

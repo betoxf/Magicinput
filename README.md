@@ -82,7 +82,9 @@ Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + 
 
 Pairing and sharing work over local Wi-Fi or Ethernet, even when your internet is down. Keystrokes, pointer movements, clipboard text and forwarded files travel directly between your computers over an encrypted connection.
 
-**This release sends no usage counts.** The personal edition’s studio link loads no remote content until clicked. Dismiss it with × or restore it under **Privacy**.
+**This release sends no usage counts.** The personal edition includes a Spotlight card below the speed controls. All artwork and text are bundled with MagicInput. A project page opens only when you click its card. Business licenses and store installs hide Spotlight.
+
+Spotlight cycles through Usagebar, Universal Computer Use and xAtlas. Use the dots to pick a project or the pause button to stop rotation. Click **×** to hide Spotlight until MagicInput restarts. Choose **Never show again** to keep it hidden across restarts. You can restore it under **Privacy**.
 
 Update checks contact GitHub on request or when enabled. Business subscriptions check for renewal with Bullfighter Studio. [Security policy](SECURITY.md) · [How the connection works](docs/ARCHITECTURE.md)
 
