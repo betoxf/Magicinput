@@ -9,7 +9,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Validate the WinGet manifest
@@ -19,7 +19,7 @@ jobs:
           $env:PATH += ";$env:LOCALAPPDATA\Microsoft\WindowsApps"
           if (!(Get-Command winget -ErrorAction SilentlyContinue) -or ([version]((winget --version).TrimStart('v')) -lt [version]'1.28.0')) {
             Install-Module Microsoft.WinGet.Client -Scope CurrentUser -Repository PSGallery -Force
-            Repair-WinGetPackageManager -AllUsers
+            Repair-WinGetPackageManager -Latest -Force
           }
           $winget = (Get-Command winget -ErrorAction SilentlyContinue).Source
           if (!$winget) { $winget = Join-Path (Get-AppxPackage Microsoft.DesktopAppInstaller).InstallLocation 'winget.exe' }
