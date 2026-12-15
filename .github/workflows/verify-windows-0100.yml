@@ -58,17 +58,7 @@ jobs:
         run: |
           $bin = "$env:LOCALAPPDATA\Programs\magicinput\magicinput.exe"
           $ver = & $bin --version
-          if ($ver -notmatch '0\.10\.0 published version on the disposable runner
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $old = "$env:RUNNER_TEMP\old-setup.exe"
-          Invoke-WebRequest -Uri 'https://github.com/betoxf/Magicinput/releases/download/v0.9.1/MagicInput-Setup.exe' -OutFile $old
-          if ((Get-FileHash $old).Hash -ne 'BDE67FDDFCF64B7996D20B04E4CACD726D949586395C2A9AB06EB52AD4A667ED') { throw '0.9.1 hash mismatch' }
-          if ((Start-Process $old -ArgumentList '/S' -Wait -PassThru).ExitCode) { throw '0.9.1 setup failed' }
-          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput'
-          if ((Get-ItemProperty $key).DisplayVersion -ne '0.9.1') { throw '0.9.1 registration failed' }
-) { throw 'Installed binary version mismatch' }
+          if ($ver -notmatch '0\.10\.0$') { throw 'Installed binary version mismatch' }
           Write-Host $ver
       - name: Uninstall the clean installation
         timeout-minutes: 2
