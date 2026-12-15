@@ -66,6 +66,19 @@ pub enum Button {
     Forward,
 }
 
+/// Local input groups sent exclusively to the other computer for this connection.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Inputs {
+    pub pointer: bool,
+    pub keyboard: bool,
+}
+
+impl Inputs {
+    pub fn any(self) -> bool {
+        self.pointer || self.keyboard
+    }
+}
+
 /// Scroll amounts use the Windows convention: 120 units = one wheel notch,
 /// `dy > 0` scrolls up (away from the user), `dx > 0` scrolls right.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -114,4 +127,8 @@ pub enum Msg {
     Data(Vec<u8>),
     /// Receiver -> sender: the whole file is saved, so the sender can remove its copy.
     Received,
+    // Optional v7 extension, sent only after both Hellos advertise support. A computer can
+    // volunteer its own inputs or return borrowed ones, never request a new input remotely.
+    Pin(Inputs),
+    ReturnInputs,
 }

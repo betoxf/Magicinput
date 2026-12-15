@@ -264,6 +264,13 @@ pub fn run(background: bool) {
                 match m["t"].as_str().unwrap_or("") {
                     "side" => save(|c| c.peer_side = v.as_str().and_then(crate::proto::Side::parse)),
                     "swap" => save(|c| c.swap_ctrl_cmd = v.as_bool().unwrap_or(true)),
+                    "pin_inputs" => {
+                        if let Ok(request) = serde_json::from_value::<config::InputRequest>(v.clone())
+                            && status::read().and_then(|s| s.input_ticket).as_ref() == Some(&request.ticket)
+                        {
+                            save(|c| c.input_request = Some(request));
+                        }
+                    }
                     "clipboard" => save(|c| c.clipboard = v.as_bool().unwrap_or(true)),
                     "show_agent_screens" => save(|c| c.show_agent_screens = v.as_bool().unwrap_or(false)),
                     "hide_studio_apps" => save(|c| c.hide_studio_apps = v.as_bool().unwrap_or(true)),
@@ -583,12 +590,24 @@ fn status_line(st: &Option<status::Status>) -> String {
         return "Permissions needed".into();
     }
     match &s.peer {
+        Some(p) if s.sending.any() && s.receiving.any() => format!("Exchanging inputs with {p}"),
+        Some(p) if s.sending.any() => format!("{} pinned to {p}", input_names(s.sending)),
+        Some(p) if s.receiving.any() => format!("{} from {p}", input_names(s.receiving)),
         Some(p) if s.controlling => format!("Controlling {p}"),
         Some(p) if s.controlled => format!("{p} is in control"),
         Some(p) if s.keyboard_to_peer => format!("Keyboard typing on {p}"),
         Some(p) => format!("Connected to {p}"),
         None if s.last_peer.is_some() => "Offline · Reconnecting…".into(),
         None => "Searching for a computer…".into(),
+    }
+}
+
+fn input_names(inputs: crate::proto::Inputs) -> &'static str {
+    match (inputs.pointer, inputs.keyboard) {
+        (true, true) => "Pointer and keyboard",
+        (true, false) => "Pointer",
+        (false, true) => "Keyboard",
+        (false, false) => "",
     }
 }
 
@@ -838,6 +857,9 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         "status": status_line(st),
         "peer": st.as_ref().and_then(|s| s.peer.clone()),
         "peer_os": st.as_ref().and_then(|s| s.peer_os.clone()),
+        "input_ticket": st.as_ref().and_then(|s| s.input_ticket.as_ref()),
+        "sending": st.as_ref().map(|s| s.sending).unwrap_or_default(),
+        "receiving": st.as_ref().map(|s| s.receiving).unwrap_or_default(),
         "last_peer": st.as_ref().and_then(|s| s.last_peer.as_ref()),
         "license": crate::license::verify(&c.license).map(|l| l.plan),
         "screens": screens,
@@ -896,5 +918,17 @@ mod tests {
         assert_eq!(status_line(&Some(Status { controlling: true, ..connected.clone() })), "Controlling PC");
         assert_eq!(status_line(&Some(Status { controlled: true, ..connected.clone() })), "PC is in control");
         assert_eq!(status_line(&Some(Status { keyboard_to_peer: true, ..connected })), "Keyboard typing on PC");
+    }
+
+    #[test]
+    fn pinned_status_distinguishes_the_source_and_destination() {
+        use crate::proto::Inputs;
+        let mut s = Status { peer: Some("Studio".into()), ..Default::default() };
+        s.receiving.pointer = true;
+        assert_eq!(status_line(&Some(s.clone())), "Pointer from Studio");
+        s.sending.keyboard = true;
+        assert_eq!(status_line(&Some(s.clone())), "Exchanging inputs with Studio");
+        s.receiving = Inputs::default();
+        assert_eq!(status_line(&Some(s)), "Keyboard pinned to Studio");
     }
 }

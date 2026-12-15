@@ -64,8 +64,16 @@
     background: var(--sheet); box-shadow: 0 -6px 30px rgba(0,0,0,.18), inset 0 0 0 .5px var(--edge);
     -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6);
     transform: translateY(calc(100% + 16px)); transition: transform .28s cubic-bezier(.2,.9,.3,1); }
-  .panel.pairing .scrim, .panel.licensing .scrim, .panel.updates .scrim, .panel.privacy .scrim { opacity: 1; pointer-events: auto; }
-  .panel.pairing #sheet, .panel.licensing #psheet, .panel.updates #usheet, .panel.privacy #privacySheet { transform: none; }
+  .panel.pairing .scrim, .panel.licensing .scrim, .panel.updates .scrim, .panel.privacy .scrim, .panel.inputs .scrim { opacity: 1; pointer-events: auto; }
+  .panel.pairing #sheet, .panel.licensing #psheet, .panel.updates #usheet, .panel.privacy #privacySheet, .panel.inputs #inputSheet { transform: none; }
+  #inputSheet { max-height: calc(100% - 16px); overflow-y: auto; }
+  #inputTarget, #inputSource { overflow-wrap: anywhere; margin: 0 3px 10px; }
+  #inputSource { margin-top: 9px; }
+  #inputSheet .row .pdesc { display: block; margin-top: 1px; }
+  #inputSheet .row:has(:disabled) { opacity: .6; }
+  #inputSheet input { width: 16px; height: 16px; }
+  #inputActions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  #returnInputs { margin-right: auto; }
   .pdesc { color: var(--muted); font-size: 11.5px; line-height: 1.4; margin-top: 3px; }
   .sheethead { display: flex; justify-content: space-between; align-items: center; padding: 0 2px 10px; }
   .sheethead span { font-size: 13px; font-weight: 650; }
@@ -241,6 +249,10 @@
   </div>
 
   <div class="tiles">
+    <button class="tile" id="inputs" aria-controls="inputSheet" aria-expanded="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></svg>
+      <span>Inputs</span>
+    </button>
     <button class="tile" id="clipboard">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="5.5" y="4.5" width="13" height="16" rx="2.5"/><path d="M9 4.5h6v2.2a.8.8 0 0 1-.8.8H9.8a.8.8 0 0 1-.8-.8z"/><path d="M9 12h6M9 15.5h4" stroke-linecap="round"/></svg>
       <span>Clipboard</span>
@@ -283,8 +295,31 @@
     <span aria-hidden="true"> · </span><button id="privacy">Privacy</button>
   </footer>
 
-  <!-- Pairing, tucked away behind the link button. -->
   <div class="scrim" id="scrim"></div>
+  <div class="sheet" id="inputSheet" role="dialog" aria-modal="true" aria-labelledby="inputTitle" inert>
+    <div class="sheethead"><span id="inputTitle">Pin inputs</span><button class="x" id="inputClose" aria-label="Close inputs">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
+    <div id="inputTarget"></div>
+    <div class="card">
+      <label class="row">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4" stroke-linecap="round"/></svg>
+        <span class="grow">Mouse &amp; trackpad<span class="pdesc">All pointing devices, including scrolling</span></span>
+        <input id="pinPointer" type="checkbox">
+      </label>
+      <label class="row">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></svg>
+        <span class="grow">Keyboard<span class="pdesc">Typing and shortcuts from all keyboards</span></span>
+        <input id="pinKeyboard" type="checkbox">
+      </label>
+    </div>
+    <div class="pdesc" id="inputSource" hidden></div>
+    <div id="inputActions">
+      <button class="btn" id="returnInputs" hidden>Return all inputs</button>
+      <button class="btn primary" id="applyInputs" disabled>Pin inputs</button>
+    </div>
+    <div class="sheethint" id="inputHint" role="status"></div>
+  </div>
+  <!-- Pairing, tucked away behind the link button. -->
   <div class="sheet" id="sheet" inert>
     <div class="sheethead"><span>Pairing</span><button class="x" id="sheetClose" title="Close">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
@@ -364,6 +399,75 @@
   let S = null, walls = {}, ready = false, sentHeight = 0;
 
   $('power').onclick = () => send('login', !S?.login);
+  const shortcut = s => s.os === 'mac' ? 'Control + Option + Esc' : 'Ctrl + Alt + Esc';
+  const hasInputs = group => !!(group?.pointer || group?.keyboard);
+  const pinned = s => hasInputs(s.sending) || hasInputs(s.receiving);
+  let inputTicket, submittedAt = 0;
+  const selection = () => ({ pointer: $('pinPointer').checked, keyboard: $('pinKeyboard').checked });
+  function renderInputs(s, reset = false) {
+    const enabled = !!(s.peer && s.input_ticket);
+    if (inputTicket !== s.input_ticket) {
+      inputTicket = s.input_ticket;
+      submittedAt = 0;
+      reset = true;
+    }
+    if (reset && !submittedAt) {
+      $('pinPointer').checked = !!s.sending?.pointer;
+      $('pinKeyboard').checked = !!s.sending?.keyboard;
+    }
+    const pending = submittedAt && Date.now() - submittedAt < 4000;
+    const chosen = selection();
+    const same = chosen.pointer === !!s.sending?.pointer && chosen.keyboard === !!s.sending?.keyboard;
+    $('inputs').classList.toggle('on', pinned(s));
+    $('inputTarget').textContent = enabled
+      ? 'Send from this ' + (s.os === 'mac' ? 'Mac' : 'PC') + ' to ' + s.peer
+      : s.peer ? 'Update MagicInput on both computers to pin inputs.' : 'Connect another computer to pin inputs.';
+    $('inputSource').hidden = !hasInputs(s.receiving);
+    if (hasInputs(s.receiving)) {
+      const group = s.receiving.pointer ? (s.receiving.keyboard ? 'pointer and keyboard' : 'pointer') : 'keyboard';
+      $('inputSource').textContent = 'Receiving the ' + group + ' from ' + s.peer + '.';
+    }
+    $('pinPointer').disabled = $('pinKeyboard').disabled = !enabled || !!pending;
+    $('returnInputs').hidden = !pinned(s);
+    $('returnInputs').disabled = !!pending;
+    $('applyInputs').disabled = !enabled || same || !!pending;
+    $('applyInputs').textContent = hasInputs(s.sending) ? 'Apply changes' : 'Pin inputs';
+    $('inputHint').textContent = pending ? 'Applying…' : submittedAt ? 'No response. Try again.'
+      : !s.peer ? 'All inputs stay on their own computer while offline.'
+      : !enabled ? 'You can still switch computers at the screen edge.'
+      : 'Pinned inputs work only there. Edge switching pauses until you disconnect or press ' + shortcut(s) + '.';
+  }
+  const inputs = on => {
+    const wasOpen = !$('inputSheet').inert;
+    $('panel').classList.toggle('inputs', on);
+    for (const el of document.querySelectorAll('#panel > :not(.sheet):not(.scrim)')) el.inert = on;
+    $('inputSheet').inert = !on;
+    $('inputs').setAttribute('aria-expanded', String(on));
+    if (on) {
+      renderInputs(S, true);
+      $('inputClose').focus({ preventScroll: true });
+    } else if (wasOpen) $('inputs').focus({ preventScroll: true });
+  };
+  $('inputSheet').onkeydown = e => {
+    if (e.key !== 'Tab') return;
+    const controls = [...$('inputSheet').querySelectorAll('button:enabled:not([hidden]), input:enabled')];
+    const first = controls[0], last = controls[controls.length - 1];
+    if (e.target === (e.shiftKey ? first : last)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+  };
+  function applyInputs(returnAll) {
+    if (!inputTicket) return;
+    submittedAt = Date.now();
+    send('pin_inputs', { ticket: inputTicket, send: selection(), return_all: returnAll });
+    renderInputs(S);
+  }
+  $('inputs').onclick = () => inputs(true);
+  $('inputClose').onclick = () => inputs(false);
+  $('pinPointer').onchange = $('pinKeyboard').onchange = () => renderInputs(S);
+  $('returnInputs').onclick = () => applyInputs(true);
+  $('applyInputs').onclick = () => applyInputs(false);
   $('auto').onclick = () => send('auto');
   $('agentToggle').onclick = () => send('show_agent_screens', !S.show_agent_screens);
   $('studioLink').onclick = () => send('studio_apps');
@@ -401,7 +505,7 @@
   $('updateAction').onclick = () => send(S.update.state === 'available' ? 'update' : 'check_update');
   $('checkUpdates').onchange = () => send('check_updates', $('checkUpdates').checked);
   $('usheetClose').onclick = () => updates(false);
-  $('scrim').onclick = () => { pairing(false); licensing(false); updates(false); privacy(false); };
+  $('scrim').onclick = () => { pairing(false); licensing(false); updates(false); privacy(false); inputs(false); };
   const PHINT = 'One license covers all your computers.';
   $('plink').onclick = () => licensing(true);
   $('buy').onclick = () => send('buy');
@@ -423,6 +527,7 @@
     else if ($('panel').classList.contains('licensing')) licensing(false);
     else if ($('panel').classList.contains('updates')) updates(false);
     else if ($('panel').classList.contains('privacy')) privacy(false);
+    else if ($('panel').classList.contains('inputs')) inputs(false);
     else send('close');
   });
 
@@ -575,6 +680,7 @@
     licensing(false);
     updates(false);
     privacy(false);
+    inputs(false);
     render(s);
     void $('panel').offsetHeight;
     setTimeout(() => $('panel').classList.add('in'), 30);
@@ -600,7 +706,8 @@
       hint = mac ? 'Use the link button to pair a Mac or PC' : 'Use the link button above to pair computers';
     } else {
       dot += ' ok';
-      hint = s.placement ? 'The pointer crosses where the screens touch' : 'Push firmly past the left or right edge';
+      hint = pinned(s) ? 'Edge switching paused while inputs are pinned'
+        : s.placement ? 'The pointer crosses where the screens touch' : 'Push firmly past the left or right edge';
     }
     $('dot').className = dot;
     if ($('status').textContent !== text) $('status').textContent = $('status').title = text;
@@ -608,6 +715,7 @@
     $('power').title = s.login ? 'On, starts at login' : 'Off';
 
     if (!drag) { S = s; view = null; drawArrange(); }
+    renderInputs(s);
     $('auto').classList.toggle('on', !s.placement);
     const agents = s.agent_screens || [];
     const expanded = mac && agents.length > 0 && s.show_agent_screens;
@@ -633,7 +741,7 @@
     // Licensing (footer link and sheet): free for personal use, a key for businesses.
     const plan = { monthly: 'Monthly', yearly: 'Yearly', lifetime: 'Lifetime' }[s.license] || s.license;
     const label = s.license ? 'Business license' : 'Free for personal use';
-    $('escHint').textContent = (mac ? '⌃⌥Esc' : 'Ctrl+Alt+Esc') + ' brings the pointer home';
+    $('escHint').textContent = (mac ? '⌃⌥Esc' : 'Ctrl+Alt+Esc') + (pinned(s) ? ' returns all inputs' : ' brings the pointer home');
     $('plink').textContent = label;
     const { state, version } = s.update;
     const personal = !s.license && state !== 'store';

@@ -16,6 +16,20 @@
 
 A deliberate local mouse movement, click or key press returns control to that computer. If a computer has no keyboard, clicking a text field with its mouse lets you type there with the other computer’s keyboard. After you use a local keyboard, each keyboard stays local until the pointer crosses. To disable click-based keyboard sharing, set `keyboard_follows_click = false` in the configuration file.
 
+## Pin inputs
+
+Use devices exclusively on the other computer without moving their cables, receivers or Bluetooth connections. Both computers need a build that supports pinning.
+
+1. Open **Inputs** on the computer the devices are attached to. Check the destination name.
+2. Select **Mouse & trackpad**, **Keyboard**, or both. Click **Pin inputs**.
+3. To finish, click **Return all inputs** on either computer, or press **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows. Disconnecting also ends the session. Reconnecting starts in automatic mode.
+
+For a Logitech mouse plugged into your Windows PC, select **Mouse & trackpad** on the PC. The mouse controls the Mac’s existing pointer, and the PC keyboard stays on Windows. For the reverse, select both groups on the Mac to use its trackpad and keyboard on Windows. You can also send inputs in both directions at once.
+
+While anything is pinned, automatic edge switching and keyboard sharing by click pause on both computers. Unselected inputs stay local. The receiving computer can still use its own devices. Pinning alone does not copy the clipboard or move AirDrop files.
+
+Each choice applies to the whole group on that computer. Two mice attached to the same PC travel together. Trackpads support movement, clicks, dragging and scrolling. MagicInput sends desktop events. The other computer won't see a new Bluetooth or USB device or receive native multi-finger gestures such as pinch to zoom.
+
 ## If the pointer gets stuck
 
 On the computer whose mouse or trackpad you’re using, press **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows. On the Mac, hold the shortcut for a second if a quick press doesn’t work. You can also shake the mouse or swipe the trackpad briskly from side to side, making five broad strokes. Both gestures work locally, even if the other computer stops responding. After an emergency return, crossing pauses for two seconds.

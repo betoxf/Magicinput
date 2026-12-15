@@ -123,7 +123,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         };
         let swallow = match ev {
             Some(e) => core().on_local_input(e),
-            None => core().is_remote(),
+            None => core().forwards_input(false),
         };
         if swallow { 1 } else { CallNextHookEx(null_mut(), code, wparam, lparam) }
     }
@@ -151,7 +151,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         };
         let swallow = match hid {
             Some(hid) => core().on_local_input(LocalEvent::Key { hid, down }),
-            None => core().is_remote(),
+            None => core().forwards_input(true),
         };
         if swallow { 1 } else { CallNextHookEx(null_mut(), code, wparam, lparam) }
     }
@@ -185,6 +185,12 @@ pub fn displays() -> Vec<Rect> {
         EnumDisplayMonitors(null_mut(), null(), Some(each), &mut out as *mut _ as LPARAM);
     }
     out
+}
+
+pub fn cursor_position() -> (f64, f64) {
+    let mut cur = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut cur) };
+    (cur.x as f64, cur.y as f64)
 }
 
 pub fn warp(x: f64, y: f64) {

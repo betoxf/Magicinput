@@ -68,6 +68,7 @@ Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + 
 
 ## Using MagicInput
 
+- **[Pin inputs](docs/USAGE.md#pin-inputs)** lets you leave a mouse plugged into your PC and use it only on your Mac, or use your Mac trackpad and keyboard only on Windows. Open **Inputs** on the computer they're attached to. Both computers need a build with this feature.
 - **Two Macs** keep their usual shortcuts. If Universal Control competes for the same edge, turn off pointer sharing in **System Settings → Displays → Advanced** on both Macs.
 - **Mac and Windows** translate ⌘ to Ctrl for shortcuts such as copy and paste. Toggle **⌘ as Ctrl** to change this. When you control the PC, files AirDropped to your Mac can continue to the PC’s Downloads folder.
 - **[Universal Clipboard](docs/USAGE.md#copying-from-an-iphone-or-ipad)** stays available for iPhone and iPad pastes. MagicInput leaves items marked as remote on the Mac clipboard alone.

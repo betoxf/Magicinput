@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{self, Placement, Rect};
-use crate::proto::Side;
+use crate::proto::{Inputs, Side};
 
 /// Where the other computer's screen sits, as arranged in the settings window. It's kept in the
 /// coordinates of the computer it was arranged on (`owner`); the other one mirrors it.
@@ -62,6 +62,15 @@ pub enum AirDrop {
 pub const DEFAULT_PORT: u16 = 24842;
 const CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
+/// A one-shot panel command. The service changes the ticket after applying it, on
+/// emergency return and on disconnect, so a saved command can never grab input later.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct InputRequest {
+    pub ticket: String,
+    pub send: Inputs,
+    pub return_all: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -101,6 +110,8 @@ pub struct Config {
     /// The keyboard follows the last click: after clicking with one computer's own mouse,
     /// the other computer's keyboard types there too (unless this one has its own keyboard).
     pub keyboard_follows_click: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_request: Option<InputRequest>,
     /// This computer's own keyboard has been used, so clicking here never borrows the other
     /// computer's keyboard: each keyboard types on its own computer until the pointer crosses.
     pub has_keyboard: bool,
@@ -137,6 +148,7 @@ impl Default for Config {
             hide_studio_apps: false,
             share_usage: false,
             keyboard_follows_click: true,
+            input_request: None,
             has_keyboard: false,
             airdrop: AirDrop::Auto,
             layout: None,
@@ -231,7 +243,7 @@ pub fn normalize_code(code: &str) -> String {
         .collect()
 }
 
-fn new_id() -> String {
+pub fn new_id() -> String {
     random_string(12, b"abcdefghijklmnopqrstuvwxyz0123456789")
 }
 
