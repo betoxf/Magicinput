@@ -91,6 +91,8 @@ impl Core {
     }
 
     pub(super) fn return_inputs(&self, st: &mut State) {
+        // An in-flight pin update must not undo a panel or emergency return.
+        st.recovery_until = Instant::now() + RECOVERY_PAUSE;
         self.send_inputs(st, Inputs::default());
         if st.pins.receiving.any() {
             self.receive_inputs(st, Inputs::default());

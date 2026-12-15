@@ -174,6 +174,52 @@ fn disconnect_during_a_drag_releases_everything_and_cannot_replay_a_saved_pin() 
 }
 
 #[test]
+fn a_borrowed_modifier_is_released_after_crossing_to_the_same_peer() {
+    let (owner, from_owner) = connected(true);
+    let (target, from_target) = connected(false);
+    owner.cfg.write().unwrap().clipboard = false;
+    owner.st.lock().unwrap().side = Some(Side::Right);
+    for down in [true, false] {
+        target.on_local_input(button(down));
+    }
+    relay(&from_target, &owner);
+    let shift = 0xE1;
+    assert!(owner.on_local_input(key(shift, true)));
+    relay(&from_owner, &target);
+    assert!(target.st.lock().unwrap().injected_keys.contains_key(&shift));
+    assert!(owner.on_local_input(LocalEvent::Move { x: 799.0, y: 10.0, dx: 5.0, dy: 0.0 }));
+    relay(&from_owner, &target);
+    assert!(target.status().controlled);
+    assert!(owner.on_local_input(key(shift, false)));
+    relay(&from_owner, &target);
+    assert!(target.st.lock().unwrap().injected_keys.is_empty());
+}
+
+#[test]
+fn a_delayed_pin_cannot_undo_a_hotkey_or_panel_return() {
+    for hotkey in [true, false] {
+        let (target, replies) = connected(true);
+        target.on_remote(Msg::Pin(POINTER));
+        if hotkey {
+            escape(&target, false);
+        } else {
+            request(&target, NONE, true);
+        }
+        assert_eq!(replies.try_recv().unwrap(), Msg::ReturnInputs);
+        target.on_remote(Msg::Pin(BOTH));
+        target.on_remote(Msg::Key { hid: 4, down: true });
+        assert_eq!(target.status().receiving, NONE);
+        assert!(platform::events().is_empty());
+        assert_eq!(replies.try_recv().unwrap(), Msg::ReturnInputs);
+        target.on_remote(Msg::Pin(NONE));
+        assert!(replies.is_empty());
+        target.st.lock().unwrap().recovery_until -= RECOVERY_PAUSE;
+        target.on_remote(Msg::Pin(BOTH));
+        assert_eq!(target.status().receiving, BOTH);
+    }
+}
+
+#[test]
 fn pinning_ends_a_previous_crossing_and_hotkey_restores_automatic_switching() {
     let (a, rx) = connected(true);
     let (b, _) = connected(true);

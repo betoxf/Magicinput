@@ -411,7 +411,8 @@ impl Core {
                         st.active_side = side;
                         st.shake = Shake::default();
                         st.last_switch = Instant::now();
-                        st.forwarded_keys.clear();
+                        // The same peer may already be borrowing held keys via Focus.
+                        // Keep tracking them so their physical key-ups reach it.
                         platform::grab_begin();
                         st.send(Msg::Enter { ratio, side });
                         let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
@@ -531,7 +532,13 @@ impl Core {
         let mut st = self.st.lock().unwrap();
         let mode = self.mode.load(Ordering::SeqCst);
         match msg {
-            Msg::Pin(inputs) if st.pins.ticket.is_some() => self.receive_inputs(&mut st, inputs),
+            Msg::Pin(inputs) if st.pins.ticket.is_some() => {
+                if inputs.any() && Instant::now() < st.recovery_until {
+                    st.send(Msg::ReturnInputs);
+                } else {
+                    self.receive_inputs(&mut st, inputs);
+                }
+            }
             Msg::ReturnInputs if st.pins.ticket.is_some() => self.send_inputs(&mut st, Inputs::default()),
             Msg::Enter { .. } | Msg::Leave { .. } | Msg::Focus if st.pins.active() => {}
             Msg::Enter { ratio, side: their_side } => {
@@ -850,7 +857,6 @@ impl Core {
     fn recover(&self, st: &mut State, reason: &str) -> bool {
         if st.pins.active() {
             self.return_inputs(st);
-            st.recovery_until = Instant::now() + RECOVERY_PAUSE;
             warn!("Returning pinned inputs locally: {reason}");
             return true;
         }
