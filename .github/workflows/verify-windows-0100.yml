@@ -39,9 +39,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $process = Start-Process $env:WINGET_EXE -ArgumentList 'install','--manifest','installer/winget/manifests/b/BullfighterStudio/MagicInput/0.10.0','--silent','--disable-interactivity','--verbose-logs' -NoNewWindow -PassThru
-          if (!$process.WaitForExit(120000)) {
-            Get-Process | Where-Object ProcessName -match 'winget|MagicInput|nsis' | Select-Object -Property ProcessName,MainWindowTitle
-            throw 'No result within two minutes'
+          if (!$process.WaitForExit(70000)) {
+            Get-CimInstance Win32_Process | Where-Object Name -match 'winget|magicinput|nsis|consent|appinstaller|smartscreen|schtasks|nsExec' | ForEach-Object {
+              Write-Host $_.Name $_.ProcessId $_.ParentProcessId ('SilentFlag=' + ($_.CommandLine -cmatch ' /S(\s|$)'))
+            }
+            Write-Host 'Registered:' (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput')
+            throw 'Installation timed out'
           }
           if ($process.ExitCode) { throw "WinGet returned $($process.ExitCode)" }
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput'
@@ -51,7 +54,7 @@ jobs:
         shell: pwsh
         run: |
           Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -Filter 'WinGet-*.log' |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1 | Get-Content | Select-String 'InstallerArgs|Installer arguments|Installer type|Starting installer|Waiting for|error code|Progress state' | Select-Object -Last 10
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1 | Get-Content | Where-Object { $_ -notmatch 'https?://|token|email|account|authentication' } | Select-Object -Last 15
       - name: Check the installed binary
         timeout-minutes: 1
         shell: pwsh
@@ -69,6 +72,10 @@ jobs:
           if (!$process.WaitForExit(60000) -or $process.ExitCode) { throw 'Uninstaller failed' }
           Start-Sleep -Seconds 6
           if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput') { throw 'Uninstallation incomplete' }
+  standalone:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
       - name: Install the previous published version on the disposable runner
         shell: pwsh
         run: |
@@ -87,12 +94,23 @@ jobs:
           $download = "$env:RUNNER_TEMP\new-setup.exe"
           Invoke-WebRequest -Uri 'https://github.com/betoxf/Magicinput/releases/download/v0.10.0/MagicInput-Setup.exe' -OutFile $download
           if ((Get-FileHash $download).Hash -ne '07085675B7A0853B1BD6075DA72EC1E177D221176A71E6DFF8A37D64D3C412DA') { throw '0.10.0 hash mismatch' }
+          & "$env:LOCALAPPDATA\Programs\magicinput\magicinput.exe" pair | Out-Null
+          if ($LASTEXITCODE) { throw 'Test pairing setup failed' }
           $config = Get-ChildItem "$env:APPDATA\magicinput" -Filter config.toml -Recurse | Select-Object -First 1
           $before = ($config | Select-String -Pattern '^code = ').Line
-          if (!$before) { throw 'No pairing code' }
+          if (!$before -or $before.Length -lt 15) { throw 'No pairing code' }
           $setup = Start-Process $download -ArgumentList '/S' -PassThru
           if (!$setup.WaitForExit(90000) -or $setup.ExitCode) { throw 'Upgrade failed' }
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput'
           if ((Get-ItemProperty $key).DisplayVersion -ne '0.10.0') { throw 'Incorrect version after upgrade' }
           if (($config | Select-String -Pattern '^code = ').Line -cne $before) { throw 'Pairing changed' }
           Write-Host '0.9.1 to 0.10.0 upgrade and pairing retention passed.'
+      - name: Uninstall after upgrade
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $uninstaller = "$env:LOCALAPPDATA\Programs\magicinput\Uninstall MagicInput.exe"
+          $process = Start-Process $uninstaller -ArgumentList '/S' -PassThru
+          if (!$process.WaitForExit(60000) -or $process.ExitCode) { throw 'Uninstaller failed' }
+          Start-Sleep -Seconds 6
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MagicInput') { throw 'Uninstallation incomplete' }
