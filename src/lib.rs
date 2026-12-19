@@ -155,6 +155,7 @@ pub fn packaged() -> bool {
 }
 
 fn run(mut cfg: Config) {
+    service::QUIT.reset();
     let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
     logger.format_target(false);
     // Started from Finder/Explorer: no terminal to print to, so log next to the config.
@@ -215,17 +216,23 @@ fn run(mut cfg: Config) {
     if cfg.show_tray {
         ui::launch(true);
     }
-    let _ = ctrlc::set_handler(|| {
-        platform::cleanup();
-        status::clear();
-        std::process::exit(0);
-    });
+    let _ = ctrlc::set_handler(|| shutdown(Some(platform::core())));
 
     log::info!("magicinput {} running as \"{}\"", env!("CARGO_PKG_VERSION"), cfg.name);
     log::info!("Looking for your other computer… (Ctrl+Alt+Esc / Control+Option+Esc brings the pointer back)");
     if let Err(e) = platform::run_capture() {
         exit(&e);
     }
+}
+
+/// Exit successfully so the login job doesn't restart us as if we'd crashed.
+fn shutdown(core: Option<&core::Core>) -> ! {
+    if let Some(core) = core {
+        core.on_disconnect();
+    }
+    platform::cleanup();
+    status::clear();
+    std::process::exit(0);
 }
 
 fn config_modified() -> Option<std::time::SystemTime> {

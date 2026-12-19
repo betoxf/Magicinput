@@ -89,6 +89,10 @@ fn explain_install() {
 }
 
 pub fn run(background: bool) {
+    // A delayed launch from the service must not bring the icon back after Quit.
+    if background && service::QUIT.pending() {
+        return;
+    }
     #[cfg(target_os = "macos")]
     if std::env::current_exe().is_ok_and(|path| temporary_copy(&path)) {
         if !background {
@@ -172,14 +176,23 @@ pub fn run(background: bool) {
         });
     }
 
-    // First time on this computer: start the background service right away.
-    if !background && !service::installed() {
-        set_login(true, &proxy);
-    }
-
     let mut win: Option<(Window, WebView)> = None;
     let mut tray: Option<Tray> = None;
     let mut login = service::installed();
+    let mut quit_failed = false;
+    if !background {
+        let after_quit = service::QUIT.pending();
+        if !login && !after_quit {
+            // First time on this computer: start the background service right away.
+            set_login(true, &proxy);
+        } else if login && after_quit {
+            std::thread::spawn(|| {
+                if let Err(e) = service::resume() {
+                    log::warn!("restart after quit: {e}");
+                }
+            });
+        }
+    }
     let mut names = MonitorNames::default();
     // Where to attach the panel (the icon), whether it's on screen yet, and when it last closed.
     let mut anchor: Option<tray_icon::Rect> = None;
@@ -237,6 +250,16 @@ pub fn run(background: bool) {
                     tray = None;
                 }
                 "report" => open_url(&update::report_url()),
+                "quit" => {
+                    if let Err(e) = service::QUIT.send() && status::read().is_some() {
+                        // Keep a way to retry if the service couldn't be reached.
+                        log::warn!("quit: {e}");
+                        quit_failed = true;
+                    } else {
+                        win = None;
+                        tray = None;
+                    }
+                }
                 _ => {}
             },
             Event::UserEvent(UserEvent::LoginChanged) => login = service::installed(),
@@ -246,8 +269,13 @@ pub fn run(background: bool) {
             }
             Event::UserEvent(UserEvent::Tick) => {
                 let st = status::read();
+                quit_failed &= st.is_some();
                 if let Some(t) = &tray {
-                    t.status.set_text(status_line(&st));
+                    t.status.set_text(if quit_failed {
+                        "Couldn't stop sharing · Try again".into()
+                    } else {
+                        status_line(&st)
+                    });
                 }
                 if let Some((_, wv)) = &win {
                     let next = monitor_names(target);
@@ -520,6 +548,8 @@ fn make_tray() -> Option<Tray> {
         &MenuItem::with_id("settings", "Open MagicInput", true, None),
         &MenuItem::with_id("report", "Report a Problem…", true, None),
         &MenuItem::with_id("hide", if cfg!(target_os = "macos") { "Hide from Menu Bar" } else { "Hide Icon" }, true, None),
+        &PredefinedMenuItem::separator(),
+        &MenuItem::with_id("quit", if cfg!(target_os = "macos") { "Quit MagicInput" } else { "Exit MagicInput" }, true, None),
     ])
     .ok()?;
     // On a Mac the icon is drawn as a template, so it follows the menu bar's light/dark look.
@@ -531,6 +561,7 @@ fn make_tray() -> Option<Tray> {
         .with_tooltip("MagicInput")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
+        .with_menu_on_right_click(true)
         .build()
         .ok()?;
     #[cfg(target_os = "macos")]
