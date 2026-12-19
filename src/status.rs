@@ -59,6 +59,9 @@ pub fn publish_loop(core: &crate::core::Core) {
     let mut written = 0u64;
     let mut usage = crate::usage::Counter::default();
     loop {
+        if crate::service::QUIT.pending() {
+            crate::shutdown(Some(core));
+        }
         #[cfg(target_os = "macos")]
         if core.is_remote() && let Some(reason) = crate::platform::recovery_request() {
             core.emergency_home(reason);
@@ -87,6 +90,10 @@ pub fn clear() {
 /// Tell readers the service is up but still waiting for macOS permissions.
 #[allow(dead_code)]
 pub fn write_waiting() {
+    // The normal status loop hasn't started yet.
+    if crate::service::QUIT.pending() {
+        crate::shutdown(None);
+    }
     let s = Status { waiting_for_permission: true, updated: now(), ..Default::default() };
     if let Ok(text) = toml::to_string(&s) {
         let _ = std::fs::write(path(), text);

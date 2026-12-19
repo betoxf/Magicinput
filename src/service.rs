@@ -1,9 +1,56 @@
 //! Start magicinput automatically at login (macOS LaunchAgent / Windows scheduled task).
 
+use std::path::PathBuf;
 use std::process::Command;
+use std::sync::LazyLock;
 
 #[cfg(target_os = "macos")]
 const LABEL: &str = "io.github.magicinput";
+
+// The panel and service can run at different privilege levels on Windows. Use the
+// same per-user folder as the settings, so Quit never needs an administrator prompt.
+pub static QUIT: LazyLock<QuitRequest> =
+    LazyLock::new(|| QuitRequest(crate::config::Config::path().with_file_name("quit.request")));
+
+pub struct QuitRequest(PathBuf);
+
+impl QuitRequest {
+    pub fn send(&self) -> std::io::Result<()> {
+        std::fs::File::options().write(true).create(true).truncate(false).open(&self.0)?;
+        Ok(())
+    }
+
+    pub fn pending(&self) -> bool {
+        self.0.is_file()
+    }
+
+    /// Leave the request in place until the next launch so reopening knows to resume.
+    pub fn reset(&self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Start the existing login job without reinstalling or changing the user's preferences.
+pub fn resume() -> Result<(), String> {
+    // The user can reopen the app before the service has seen the quit request.
+    for _ in 0..30 {
+        if !QUIT.pending() {
+            return Ok(());
+        }
+        if !crate::status::path().exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    #[cfg(target_os = "macos")]
+    run(Command::new("launchctl").args(["kickstart", &format!("{}/{LABEL}", gui_domain())]))?;
+    #[cfg(windows)]
+    if packaged() || run(Command::new("schtasks").args(["/run", "/tn", TASK])).is_err() {
+        // The Start menu may not have permission to run the elevated task.
+        start_directly()?;
+    }
+    Ok(())
+}
 
 fn run(cmd: &mut Command) -> Result<String, String> {
     #[cfg(windows)]
@@ -213,16 +260,23 @@ fn install_packaged() -> Result<String, String> {
     if state == S::Disabled {
         state = task.RequestEnableAsync().and_then(|op| op.join()).map_err(|e| e.to_string())?;
     }
-    // Not running yet if its port is free.
-    if std::net::TcpListener::bind(("0.0.0.0", crate::config::DEFAULT_PORT)).is_ok() {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("magicinputw.exe");
-        Command::new(exe).arg("run").spawn().map_err(|e| e.to_string())?;
-    }
+    start_directly()?;
     Ok(if state == S::Enabled || state == S::EnabledByPolicy {
         "Started: magicinput now starts when you sign in.".into()
     } else {
         "Started. To start it at sign-in too, turn MagicInput on in Settings > Apps > Startup.".into()
     })
+}
+
+#[cfg(windows)]
+fn start_directly() -> Result<(), String> {
+    // Not running yet if its port is free.
+    let port = crate::config::Config::load().port;
+    if std::net::TcpListener::bind(("0.0.0.0", port)).is_ok() {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("magicinputw.exe");
+        Command::new(exe).arg("run").spawn().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// The installed settings window, when MagicInput is installed and this is a different copy of
@@ -308,4 +362,18 @@ pub fn uninstall() -> Result<String, String> {
     let _ = run(Command::new("schtasks").args(["/delete", "/f", "/tn", TASK]));
     let _ = run(Command::new("netsh").args(["advfirewall", "firewall", "delete", "rule", "name=magicinput"]));
     Ok("Removed: magicinput no longer starts at login.".into())
+}
+
+#[test]
+fn quit_is_shared_by_the_panel_and_service_for_one_run_only() {
+    let path = std::env::temp_dir().join(format!("magicinput-quit-{}", crate::config::new_code()));
+    let panel = QuitRequest(path.clone());
+    let service = QuitRequest(path);
+    assert!(!service.pending());
+    panel.send().unwrap();
+    assert!(service.pending());
+    assert!(panel.pending()); // Reopening must still know to start the service.
+    service.reset();
+    assert!(!panel.pending());
+    assert!(!service.pending());
 }
