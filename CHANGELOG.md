@@ -2,6 +2,12 @@
 
 All notable changes to MagicInput are documented here. The project follows [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- **Report a problem**, next to the pointer-home hint in the panel and in the menu bar / tray menu, opens a GitHub bug report with your MagicInput and system versions filled in. Nothing else (names, pairing code, logs) goes into the link.
+
 ## [0.10.1] - 2026-12-20
 
 ### Fixed
