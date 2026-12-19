@@ -2,6 +2,12 @@
 
 All notable changes to MagicInput are documented here. The project follows [Semantic Versioning](https://semver.org).
 
+## [0.10.1] - 2026-12-20
+
+### Fixed
+
+- Right-click the menu bar or tray icon to quit MagicInput, even while offline. Quitting stops sharing on this computer and preserves pairing and the start-at-login setting.
+
 ## [0.10.0] - 2026-12-15
 
 ### Added
@@ -162,6 +168,7 @@ First public release (superseded by 0.1.1; its downloads were withdrawn).
 - Signed and notarized universal macOS app; Windows build with its own icon.
 
 
+[0.10.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.10.1
 [0.10.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.10.0
 [0.9.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.9.1
 [0.9.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.9.0

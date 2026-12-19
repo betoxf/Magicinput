@@ -13,6 +13,7 @@
 - **Sidecar** adds an iPad as a display of your Mac. Drag it to line it up with your other screens. The iPad needs no separate app.
 - **Clipboard** shares copied text. The two sliders adjust incoming pointer and scrolling speed on this computer.
 - **Menu bar** or **Tray icon** keeps the panel handy. Reopen MagicInput from Applications or the Start menu if you hide the icon. The power button turns sharing and startup at login on or off.
+- To stop sharing on this computer, right-click the icon and choose **Quit MagicInput** on Mac or **Exit MagicInput** on Windows. Reopen the app to resume. Quitting preserves your pairing and start-at-login setting.
 
 A deliberate local mouse movement, click or key press returns control to that computer. If a computer has no keyboard, clicking a text field with its mouse lets you type there with the other computer’s keyboard. After you use a local keyboard, each keyboard stays local until the pointer crosses. To disable click-based keyboard sharing, set `keyboard_follows_click = false` in the configuration file.
 
