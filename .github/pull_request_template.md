@@ -8,8 +8,8 @@
 
 ## Validation
 
-- [ ] `cargo test`
-- [ ] `cargo build --release` (macOS and Windows)
+- [ ] `./scripts/check-mac.sh` on a Mac
+- [ ] Windows CI is green
 - [ ] Tested on real hardware where input or UI changed (both directions, typing, clicks, scroll, clipboard)
 - [ ] Light and dark appearance checked for UI changes
 - [ ] No pairing codes or personal content in logs or screenshots
