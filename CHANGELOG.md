@@ -8,6 +8,10 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 - **Report a problem**, next to the pointer-home hint in the panel and in the menu bar / tray menu, opens a GitHub bug report with your MagicInput and system versions filled in. Nothing else (names, pairing code, logs) goes into the link.
 
+### Changed
+
+- A small gap now separates the two computers' screens. Touching the edge or sliding along it no longer switches computers; keep moving and the pointer still crosses instantly. Each computer decides when the pointer leaves its own screen, so update both.
+
 ## [0.10.1] - 2026-12-20
 
 ### Fixed
