@@ -10,6 +10,7 @@
 </picture>
 
 - **Auto** lets you cross by pushing past the left or right edge. Drag the other computer to pin it above, below or beside your screens. The pointer then crosses only where the screens touch.
+- **Crossing** is instant, with a small gap between the screens: just touching the edge or sliding along it keeps you where you are. Update both computers to get this in both directions.
 - **Sidecar** adds an iPad as a display of your Mac. Drag it to line it up with your other screens. The iPad needs no separate app.
 - **Clipboard** shares copied text. The two sliders adjust incoming pointer and scrolling speed on this computer.
 - **Menu bar** or **Tray icon** keeps the panel handy. Reopen MagicInput from Applications or the Start menu if you hide the icon. The power button turns sharing and startup at login on or off.
