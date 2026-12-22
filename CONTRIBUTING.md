@@ -33,8 +33,8 @@ cargo test
 
 ## Validation
 
-- `cargo test` passes (geometry, key mapping, encryption, config).
-- `cargo build --release` passes for macOS, and for Windows (`--target x86_64-pc-windows-gnu` from a Mac, or natively).
+- `./scripts/check-mac.sh` passes on a Mac before merging: `cargo test` (geometry, key mapping, encryption, config) and the release build. GitHub CI does not check macOS.
+- GitHub CI runs the same two steps on Windows. From a Mac, you can also build with `--target x86_64-pc-windows-gnu`.
 - For input or UI changes, test on real hardware: cross both ways, type, click, scroll, copy/paste, and check light and dark appearance.
 
 ## Pull requests

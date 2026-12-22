@@ -11,13 +11,10 @@ permissions:
   contents: read
 
 jobs:
+  # The Mac side is checked on a Mac before merging: ./scripts/check-mac.sh
   test:
-    name: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    name: windows-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
