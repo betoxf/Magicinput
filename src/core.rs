@@ -39,11 +39,48 @@ const REPLAY_BUDGET: Duration = Duration::from_millis(16);
 /// Movement (points) of this computer's own mouse, within half a second, that takes control
 /// back while the other computer is driving it (and brings this computer's keyboard back).
 const TAKE_OVER_MOTION: f64 = 24.0;
-/// In auto mode (no side configured) you have to push this far past the edge, so brushing
-/// against it doesn't switch computers.
-const AUTO_PUSH: f64 = 120.0;
+/// Screens sit this far apart (points): the pointer has to travel the gap after touching the
+/// edge. A normal move crosses it within a frame or two; just reaching the edge doesn't.
+const EDGE_GAP: f64 = 40.0;
+/// In auto mode (no side configured) both outer edges lead away, so the gap is wider.
+const AUTO_GAP: f64 = 120.0;
+/// A pause this long puts the pointer back at the start of the gap, so nudges don't add up.
+const GAP_RESET: Duration = Duration::from_millis(300);
 /// Give the user time to move away from the edge after an emergency return.
 const RECOVERY_PAUSE: Duration = Duration::from_secs(2);
+
+/// The pointer's way through the gap between the two screens.
+#[derive(Default)]
+struct EdgePush {
+    /// Latest movement at the edge, on the clock of the computer with the mouse.
+    last: Option<Duration>,
+    distance: f64,
+}
+
+impl EdgePush {
+    /// Movement at the edge, in points. True once it has crossed a gap this wide.
+    fn moved(&mut self, outward: f64, along: f64, gap: f64, now: Duration) -> bool {
+        // The movement that reaches the edge was mostly spent getting there, so it doesn't count.
+        if let Some(last) = self.last.replace(now) {
+            if now.saturating_sub(last) > GAP_RESET {
+                self.distance = 0.0;
+            }
+            // Sliding along the edge (a scroll bar, a window corner) drifts outward a little.
+            self.distance = (self.distance + outward - along.abs() / 2.0).max(0.0);
+        }
+        outward > 0.0 && self.distance >= gap
+    }
+}
+
+/// Split a movement into how far it goes out through `side` and how far along it.
+fn across(side: Side, dx: f64, dy: f64) -> (f64, f64) {
+    match side {
+        Side::Left => (-dx, dy),
+        Side::Right => (dx, dy),
+        Side::Top => (-dy, dx),
+        Side::Bottom => (dy, dx),
+    }
+}
 
 /// Five deliberate horizontal strokes, independent of the remote mouse position.
 /// A small reversal must not count as a stroke or restart the timer.
@@ -111,8 +148,8 @@ struct State {
     side: Option<Side>,
     /// The edge the current crossing went through, on this computer.
     active_side: Side,
-    /// How far past the edge the user has pushed so far (auto mode).
-    push: f64,
+    /// How far into the gap the pointer is, whichever computer's pointer it is.
+    push: EdgePush,
     /// Own-mouse movement while being controlled (see `TAKE_OVER_MOTION`).
     local_motion: f64,
     local_motion_at: Instant,
@@ -201,7 +238,7 @@ impl Core {
                 layout_synced: 0,
                 side: None,
                 active_side: Side::Right,
-                push: 0.0,
+                push: EdgePush::default(),
                 local_motion: 0.0,
                 local_motion_at: long_ago,
                 local_buttons: HashSet::new(),
@@ -364,7 +401,7 @@ impl Core {
                             || Instant::now() < st.recovery_until
                             || st.last_switch.elapsed() < Duration::from_millis(300)
                         {
-                            st.push = 0.0;
+                            st.push = EdgePush::default();
                             return false;
                         }
                         self.refresh_displays(&mut st);
@@ -374,28 +411,24 @@ impl Core {
                             Some(side) => &[side],
                             None => &[Side::Left, Side::Right],
                         };
-                        let outward = |side: Side| match side {
-                            Side::Left => -dx,
-                            Side::Right => dx,
-                            Side::Top => -dy,
-                            Side::Bottom => dy,
-                        };
-                        // On Windows the hook may report positions already clamped to the screen, so a
-                        // push against the edge can show up as a move of zero. Sliding along the edge
-                        // (dy != 0) is not a push.
-                        let clamped_push = cfg!(windows) && dx == 0.0 && dy == 0.0;
                         // With an arrangement, only the stretch of edge that touches the other
                         // computer's screen leads there.
                         let touches = |s: Side| placement.is_none_or(|p| p.contains(geom::along(x, y, s)));
-                        let hit = candidates.iter().copied().find(|&s| {
-                            (outward(s) > 0.0 || clamped_push) && geom::at_edge(ds, x, y, s) && touches(s)
-                        });
+                        let hit = candidates.iter().copied().find(|&s| geom::at_edge(ds, x, y, s) && touches(s));
                         let Some(side) = hit else {
-                            st.push = 0.0;
+                            st.push = EdgePush::default();
                             return false;
                         };
-                        st.push += if clamped_push { 8.0 } else { outward(side) };
-                        if placement.is_none() && st.side.is_none() && st.push < AUTO_PUSH {
+                        // On Windows the hook may report positions already clamped to the screen, so a
+                        // push against the edge can show up as a move of zero.
+                        let (outward, along) = if cfg!(windows) && dx == 0.0 && dy == 0.0 {
+                            (8.0, 0.0)
+                        } else {
+                            let k = platform::pointer_scale();
+                            across(side, dx / k, dy / k)
+                        };
+                        let gap = if placement.is_none() && st.side.is_none() { AUTO_GAP } else { EDGE_GAP };
+                        if !st.push.moved(outward, along, gap, self.start.elapsed()) {
                             return false;
                         }
                         let ratio = match placement {
@@ -403,7 +436,7 @@ impl Core {
                             None => geom::ratio_on_side(&st.displays, x, y, side),
                         };
                         self.mode.store(REMOTE, Ordering::SeqCst);
-                        st.push = 0.0;
+                        st.push = EdgePush::default();
                         st.local_buttons.clear();
                         st.keys_to_peer = false;
                         st.keyboard_claimed = false;
@@ -560,7 +593,7 @@ impl Core {
                 platform::warp(p.0, p.1);
                 st.cur = p;
                 st.last_switch = Instant::now();
-                st.push = 0.0;
+                st.push = EdgePush::default();
                 st.local_buttons.clear();
                 st.local_motion = 0.0;
                 if st.keys_to_peer {
@@ -586,8 +619,9 @@ impl Core {
                 }
                 _ => {}
             },
-            Msg::Move { dx, dy, .. } if mode == CONTROLLED || st.pins.receiving.pointer => {
+            Msg::Move { dx, dy, t } if mode == CONTROLLED || st.pins.receiving.pointer => {
                 let side = st.active_side;
+                let (outward, along) = across(side, dx, dy);
                 let k = self.cfg.read().unwrap().mouse_speed * platform::pointer_scale();
                 let (dx, dy) = (dx * k, dy * k);
                 self.refresh_displays(&mut st);
@@ -596,31 +630,30 @@ impl Core {
                 let p = (cur.0 + dx, cur.1 + dy);
                 // Leave only where the screens touch in the arrangement.
                 let touches = st.placement.is_none_or(|pl| pl.side != side || pl.contains(geom::along(cur.0, cur.1, side)));
-                let step = if st.pins.receiving.pointer || !touches {
-                    Some(geom::clamp_near(ds, cur, p))
-                } else {
-                    geom::step(ds, cur, p, side)
-                };
+                let next = geom::clamp_near(ds, cur, p);
                 // Don't hand back mid-drag; the drag would be cut in half.
-                match step {
-                    None if st.injected_buttons.is_empty() => {
-                        let ratio = geom::ratio_on_side(ds, cur.0, cur.1, side);
-                        self.release_injected(&mut st);
-                        self.mode.store(LOCAL, Ordering::SeqCst);
-                        st.last_switch = Instant::now();
-                        st.local_buttons.clear();
-                        st.send(Msg::Leave { ratio });
-                        let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-                        info!("→ back to {name}");
-                        self.sync_clipboard(&mut st, None);
-                    }
-                    next => {
-                        let next = next.unwrap_or(cur);
-                        st.cur = next;
-                        let moved = platform::inject_move(next.0, next.1, dx, dy);
-                        if blocked_motion(&mut st.blocked_since, moved, Instant::now()) {
-                            self.recover(&mut st, "target blocked pointer movement");
-                        }
+                let can_leave = !st.pins.receiving.pointer && touches && st.injected_buttons.is_empty();
+                let at_edge = can_leave && geom::at_edge(ds, next.0, next.1, side);
+                let past_edge = geom::step(ds, cur, p, side).is_none();
+                if !at_edge {
+                    st.push = EdgePush::default();
+                }
+                let leaving = at_edge && st.push.moved(outward, along, EDGE_GAP, Duration::from_micros(t)) && past_edge;
+                if leaving {
+                    let ratio = geom::ratio_on_side(&st.displays, cur.0, cur.1, side);
+                    self.release_injected(&mut st);
+                    self.mode.store(LOCAL, Ordering::SeqCst);
+                    st.last_switch = Instant::now();
+                    st.local_buttons.clear();
+                    st.send(Msg::Leave { ratio });
+                    let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+                    info!("→ back to {name}");
+                    self.sync_clipboard(&mut st, None);
+                } else {
+                    st.cur = next;
+                    let moved = platform::inject_move(next.0, next.1, dx, dy);
+                    if blocked_motion(&mut st.blocked_since, moved, Instant::now()) {
+                        self.recover(&mut st, "target blocked pointer movement");
                     }
                 }
             }
@@ -839,7 +872,7 @@ impl Core {
         st.last_switch = Instant::now();
         st.forwarded_keys.clear();
         st.local_buttons.clear();
-        st.push = 0.0;
+        st.push = EdgePush::default();
         st.keys_to_peer = false;
         st.keyboard_claimed = false;
         // State-machine tests must never warp or hide the real pointer.
@@ -1090,6 +1123,63 @@ mod tests {
         core.st.lock().unwrap().displays = vec![Rect { x: 0.0, y: 0.0, w: 1500.0, h: 900.0 }];
         core.mode.store(REMOTE, Ordering::SeqCst);
         (core, rx)
+    }
+
+    /// Put the pointer at the far end of the gap, so the next movement crosses.
+    pub(super) fn nearly_across(core: &Core) {
+        core.st.lock().unwrap().push = EdgePush { last: Some(core.start.elapsed()), distance: AUTO_GAP };
+    }
+
+    #[test]
+    fn a_small_gap_separates_the_screens_without_a_wait() {
+        let ms = Duration::from_millis;
+        // (movement out, movement along, time between events) -> the event that crosses.
+        let crosses = |outward: f64, along: f64, every: u64| {
+            let mut push = EdgePush::default();
+            (0..200).find(|i| push.moved(outward, along, EDGE_GAP, ms(i * every)))
+        };
+        assert_eq!(crosses(60.0, 5.0, 8), Some(1), "a normal move goes straight through");
+        assert_eq!(crosses(4.0, 0.0, 8), Some(10), "a gentle one takes the gap");
+        assert_eq!(crosses(3.0, 10.0, 8), None, "sliding along the edge");
+        assert_eq!(crosses(20.0, 0.0, 400), None, "separate nudges");
+        assert!(!EdgePush::default().moved(500.0, 0.0, EDGE_GAP, ms(0)), "only reaching the edge");
+    }
+
+    #[test]
+    fn the_gap_works_in_both_directions_with_an_arranged_side() {
+        let (core, rx) = connected(true);
+        {
+            let mut st = core.st.lock().unwrap();
+            st.side = Some(Side::Right);
+            st.placement = Some(geom::Placement { side: Side::Right, offset: 0.0, length: 600.0 });
+        }
+        core.cfg.write().unwrap().clipboard = false;
+        let out = LocalEvent::Move { x: 799.0, y: 300.0, dx: 60.0, dy: 0.0 };
+        assert!(!core.on_local_input(out), "reaching the edge stays here");
+        assert!(rx.try_recv().is_err());
+        assert!(core.on_local_input(out), "the next movement crosses");
+        assert!(matches!(rx.try_recv(), Ok(Msg::Enter { side: Side::Right, .. })));
+
+        // The other direction is decided by the computer being controlled.
+        let (target, rx) = connected(true);
+        target.cfg.write().unwrap().clipboard = false;
+        target.apply(Msg::Enter { ratio: 0.5, side: Side::Right });
+        let moved = |dx: f64, t: u64| target.apply(Msg::Move { dx, dy: 0.0, t: t * 1000 });
+        moved(-60.0, 0);
+        moved(-30.0, 8);
+        assert_eq!(target.st.lock().unwrap().cur.0, 0.0);
+        moved(50.0, 16); // moving away starts over
+        moved(-60.0, 24);
+        moved(-30.0, 32);
+        target.apply(Msg::Button { button: Button::Left, down: true });
+        moved(-200.0, 40);
+        moved(-200.0, 48); // a drag never leaves
+        target.apply(Msg::Button { button: Button::Left, down: false });
+        moved(-60.0, 56);
+        assert!(rx.try_recv().is_err());
+        moved(-60.0, 64);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Leave { .. })));
+        assert_eq!(target.mode.load(Ordering::SeqCst), LOCAL);
     }
 
     #[test]

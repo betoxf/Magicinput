@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::tests::connected;
+use crate::core::tests::{connected, nearly_across};
 use crossbeam_channel::Receiver;
 
 const POINTER: Inputs = Inputs { pointer: true, keyboard: false };
@@ -187,6 +187,7 @@ fn a_borrowed_modifier_is_released_after_crossing_to_the_same_peer() {
     assert!(owner.on_local_input(key(shift, true)));
     relay(&from_owner, &target);
     assert!(target.st.lock().unwrap().injected_keys.contains_key(&shift));
+    nearly_across(&owner);
     assert!(owner.on_local_input(LocalEvent::Move { x: 799.0, y: 10.0, dx: 5.0, dy: 0.0 }));
     relay(&from_owner, &target);
     assert!(target.status().controlled);
@@ -225,6 +226,7 @@ fn pinning_ends_a_previous_crossing_and_hotkey_restores_automatic_switching() {
     let (b, _) = connected(true);
     a.cfg.write().unwrap().clipboard = false;
     let crossing = LocalEvent::Move { x: 799.0, y: 10.0, dx: 180.0, dy: 0.0 };
+    nearly_across(&a);
     assert!(a.on_local_input(crossing));
     relay(&rx, &b);
     assert!(a.status().controlling && b.status().controlled);
@@ -235,9 +237,11 @@ fn pinning_ends_a_previous_crossing_and_hotkey_restores_automatic_switching() {
     relay(&rx, &b);
     assert_eq!((a.status().sending, b.status().receiving), (NONE, NONE));
     assert!(b.st.lock().unwrap().injected_keys.is_empty());
+    nearly_across(&a);
     assert!(!a.on_local_input(crossing), "honor the emergency pause");
     a.st.lock().unwrap().recovery_until -= RECOVERY_PAUSE;
     a.st.lock().unwrap().last_switch -= Duration::from_secs(1);
+    nearly_across(&a);
     assert!(a.on_local_input(crossing));
     assert!(matches!(rx.try_recv(), Ok(Msg::Enter { .. })));
 }

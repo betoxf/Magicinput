@@ -48,7 +48,7 @@ impl Core {
         st.keyboard_claimed = false;
         st.keys_to_peer = false;
         st.local_motion = 0.0;
-        st.push = 0.0;
+        st.push = EdgePush::default();
     }
 
     pub(super) fn send_inputs(&self, st: &mut State, send: Inputs) {
