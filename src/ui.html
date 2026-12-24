@@ -367,7 +367,7 @@
   </div>
 
   <footer>
-    <div id="escHint"></div>
+    <div><span id="escHint"></span><span aria-hidden="true"> · </span><button id="report">Report a problem</button></div>
     <button id="plink"></button><span id="updateLink"><span aria-hidden="true"> · </span><button id="updates" title="Check GitHub for new releases">Check for updates</button></span>
     <span aria-hidden="true"> · </span><button id="privacy">Privacy</button>
   </footer>
@@ -665,6 +665,7 @@
   $('scrim').onclick = () => { pairing(false); licensing(false); updates(false); privacy(false); inputs(false); };
   const PHINT = 'One license covers all your computers.';
   $('plink').onclick = () => licensing(true);
+  $('report').onclick = () => send('report');
   $('buy').onclick = () => send('buy');
   $('licInput').oninput = () => { $('activate').disabled = !$('licInput').value.includes('.'); $('pHint').textContent = PHINT; };
   $('activate').onclick = () => send('license', $('licInput').value);

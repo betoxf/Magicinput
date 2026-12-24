@@ -249,6 +249,7 @@ pub fn run(background: bool) {
                     save(|c| c.show_tray = false);
                     tray = None;
                 }
+                "report" => open_url(&update::report_url()),
                 "quit" => {
                     if let Err(e) = service::QUIT.send() && status::read().is_some() {
                         // Keep a way to retry if the service couldn't be reached.
@@ -360,6 +361,7 @@ pub fn run(background: bool) {
                         }
                     }
                     "buy" => open_url(crate::license::BUY_URL),
+                    "report" => open_url(&update::report_url()),
                     "check_update" => manual_check = true,
                     "check_updates" if !store => save(|c| c.check_updates = v.as_bool().unwrap_or(false)),
                     "update" if matches!(release, update::State::Available(_)) => open_url(update::RELEASES_URL),
@@ -544,6 +546,7 @@ fn make_tray() -> Option<Tray> {
         &status,
         &PredefinedMenuItem::separator(),
         &MenuItem::with_id("settings", "Open MagicInput", true, None),
+        &MenuItem::with_id("report", "Report a Problem…", true, None),
         &MenuItem::with_id("hide", if cfg!(target_os = "macos") { "Hide from Menu Bar" } else { "Hide Icon" }, true, None),
         &PredefinedMenuItem::separator(),
         &MenuItem::with_id("quit", if cfg!(target_os = "macos") { "Quit MagicInput" } else { "Exit MagicInput" }, true, None),
