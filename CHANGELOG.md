@@ -4,6 +4,8 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-25
+
 ### Changed
 
 - A small gap now separates the two computers' screens. Touching the edge or sliding along it no longer switches computers; keep moving and the pointer still crosses instantly. Each computer decides when the pointer leaves its own screen, so update both.
@@ -179,6 +181,7 @@ First public release (superseded by 0.1.1; its downloads were withdrawn).
 - Signed and notarized universal macOS app; Windows build with its own icon.
 
 
+[0.11.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.0
 [0.10.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.10.1
 [0.10.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.10.0
 [0.9.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.9.1

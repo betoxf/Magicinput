@@ -16,7 +16,7 @@
 - **Menu bar** or **Tray icon** keeps the panel handy. Reopen MagicInput from Applications or the Start menu if you hide the icon. The power button turns sharing and startup at login on or off.
 - To stop sharing on this computer, right-click the icon and choose **Quit MagicInput** on Mac or **Exit MagicInput** on Windows. Reopen the app to resume. Quitting preserves your pairing and start-at-login setting.
 
-A deliberate local mouse movement, click or key press returns control to that computer. If a computer has no keyboard, clicking a text field with its mouse lets you type there with the other computer’s keyboard. After you use a local keyboard, each keyboard stays local until the pointer crosses. To disable click-based keyboard sharing, set `keyboard_follows_click = false` in the configuration file.
+A deliberate local mouse movement or click returns control to that computer. Typing doesn’t, so you can use the Mac’s keyboard together with the PC’s mouse, or the reverse. When that mouse crosses back, the keyboard follows it. Click or move the local mouse to bring the keyboard back. If a computer has no keyboard, clicking a text field with its mouse lets you type there with the other computer’s keyboard. After you use a local keyboard, clicking no longer moves the other one. Keyboards then only follow a pointer that crosses. To keep each keyboard on its own computer in both cases, set `keyboard_follows_click = false` in the configuration file on both computers.
 
 ## Pin inputs
 
