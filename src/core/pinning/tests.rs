@@ -51,7 +51,7 @@ fn pointer_only_shares_the_target_cursor_and_clamps_at_edges_without_stealing_ke
     assert!(pc.forwards_input(false) && !pc.forwards_input(true));
     assert!(platform::events().is_empty(), "pinning must not move the cursor");
     pc.on_remote(Msg::Focus);
-    mac.on_remote(Msg::Leave { ratio: 0.5 });
+    mac.on_remote(Msg::Leave { ratio: 0.5, edge: false });
     for core in [&pc, &mac] {
         for down in [true, false] {
             assert!(!core.on_local_input(key(4, down)));

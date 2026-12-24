@@ -159,9 +159,10 @@ struct State {
     pins: Pins,
     /// Keys we are forwarding (controller side), to spot the escape hotkey.
     forwarded_keys: HashSet<u16>,
-    /// The other computer was clicked last: our keyboard types there (see `claim_keyboard`).
+    /// The other computer was clicked last, or its pointer went back there from here: our
+    /// keyboard types there (see `claim_keyboard` and `borrow_keyboard`).
     keys_to_peer: bool,
-    /// We were clicked last and told the other computer, so its keyboard types here.
+    /// We told the other computer that its keyboard types here now.
     keyboard_claimed: bool,
     /// Keys and buttons we injected (target side), released when control leaves.
     injected_keys: HashMap<u16, u16>,
@@ -317,7 +318,7 @@ impl Core {
             let forward = mode == REMOTE || st.keys_to_peer || st.pins.sending.keyboard;
             // Watch both local and forwarded modifiers. A pointer-only pin leaves the
             // keyboard local, and the receiving computer can return borrowed inputs too.
-            if down && hid == keymap::HID_ESCAPE && (forward || st.pins.active()) {
+            if down && hid == keymap::HID_ESCAPE && (forward || mode == CONTROLLED || st.pins.active()) {
                 let held = || st.local_keys.iter().chain(&st.forwarded_keys);
                 if held().any(|h| keymap::is_ctrl(*h)) && held().any(|h| keymap::is_alt(*h)) {
                     st.pins.released_keys.insert(hid);
@@ -392,8 +393,9 @@ impl Core {
                 match ev {
                     LocalEvent::Button { down: true, .. } => self.claim_keyboard(&mut st),
                     LocalEvent::Move { x, y, dx, dy } => {
-                        // Using this computer's own mouse again brings its keyboard back too.
-                        if st.keys_to_peer && deliberate_motion(&mut st, dx, dy) {
+                        // Using this computer's own mouse again brings its keyboard back too, but
+                        // not a palm on the trackpad mid-key.
+                        if st.keys_to_peer && st.forwarded_keys.is_empty() && deliberate_motion(&mut st, dx, dy) {
                             self.keyboard_home(&mut st);
                         }
                         if st.peer.is_none()
@@ -458,16 +460,17 @@ impl Core {
                 false
             }
             _ => {
-                // Being controlled, and someone uses this computer's own mouse or keyboard: they
-                // want it back. Hand control home (the other computer's pointer returns to its
-                // edge), so from here they can also cross over with this mouse. Small jitters
-                // of the mouse don't count.
+                // Being controlled, and someone uses this computer's own mouse: they want it back.
+                // Hand control home (the other computer's pointer returns to its edge), so from
+                // here they can also cross over with this mouse. Small jitters of the mouse don't
+                // count, nor does a palm on the trackpad while holding a key. Typing doesn't either:
+                // this keyboard and the other computer's mouse work here together.
                 let take_over = match ev {
                     LocalEvent::Move { x, y, dx, dy } => {
                         st.cur = (x, y);
-                        deliberate_motion(&mut st, dx, dy)
+                        st.local_keys.is_empty() && deliberate_motion(&mut st, dx, dy)
                     }
-                    LocalEvent::Button { down: true, .. } | LocalEvent::Key { down: true, .. } => true,
+                    LocalEvent::Button { down: true, .. } => true,
                     _ => false,
                 };
                 if take_over {
@@ -477,14 +480,16 @@ impl Core {
                     self.mode.store(LOCAL, Ordering::SeqCst);
                     st.last_switch = Instant::now();
                     st.local_motion = 0.0;
-                    st.send(Msg::Leave { ratio });
-                    // Clicking or typing here (not just moving the mouse) also brings the other
-                    // computer's keyboard here.
-                    if matches!(ev, LocalEvent::Button { .. } | LocalEvent::Key { .. }) {
+                    st.send(Msg::Leave { ratio, edge: false });
+                    // Clicking here (not just moving the mouse) also brings the other computer's
+                    // keyboard here.
+                    let clicked = matches!(ev, LocalEvent::Button { .. });
+                    if clicked {
                         self.claim_keyboard(&mut st);
                     }
                     let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-                    info!("Using this computer's own mouse/keyboard: taking control back from {name}");
+                    let used = if clicked { "clicked" } else { "moved" };
+                    info!("This computer's own mouse {used}: taking control back from {name}");
                     self.sync_clipboard(&mut st, None);
                 }
                 // Either way the event goes through as usual.
@@ -576,7 +581,7 @@ impl Core {
             Msg::Enter { .. } | Msg::Leave { .. } | Msg::Focus if st.pins.active() => {}
             Msg::Enter { ratio, side: their_side } => {
                 if Instant::now() < st.recovery_until {
-                    st.send(Msg::Leave { ratio });
+                    st.send(Msg::Leave { ratio, edge: false });
                     return;
                 }
                 st.clipboard_generation += 1;
@@ -604,11 +609,16 @@ impl Core {
                 let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
                 info!("← {name} is controlling this computer");
             }
-            Msg::Leave { ratio } => match mode {
+            Msg::Leave { ratio, edge } => match mode {
                 REMOTE => {
                     st.clipboard_generation += 1;
                     self.come_home(&mut st, ratio);
                     info!("Back on this computer");
+                    // Our pointer crossed back over the edge, so the other computer's keyboard
+                    // comes along, as ours went there with it. Not if its own mouse sent us home.
+                    if edge && self.cfg.read().unwrap().keyboard_follows_click {
+                        self.borrow_keyboard(&mut st);
+                    }
                 }
                 CONTROLLED => {
                     // The controller used its escape hotkey.
@@ -645,7 +655,7 @@ impl Core {
                     self.mode.store(LOCAL, Ordering::SeqCst);
                     st.last_switch = Instant::now();
                     st.local_buttons.clear();
-                    st.send(Msg::Leave { ratio });
+                    st.send(Msg::Leave { ratio, edge: true });
                     let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
                     info!("→ back to {name}");
                     self.sync_clipboard(&mut st, None);
@@ -691,7 +701,7 @@ impl Core {
                 st.keys_to_peer = self.cfg.read().unwrap().keyboard_follows_click;
                 if st.keys_to_peer {
                     let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-                    info!("Keyboard → {name} (it was clicked last)");
+                    info!("Keyboard → {name}");
                 }
             }
             Msg::Layout { layout, time } => {
@@ -912,7 +922,7 @@ impl Core {
         st.clipboard_generation += 1;
         st.recovery_until = Instant::now() + RECOVERY_PAUSE;
         // Leave releases the target's entire set of held keys and buttons, even mid-drag.
-        st.send(Msg::Leave { ratio: 0.5 });
+        st.send(Msg::Leave { ratio: 0.5, edge: false });
         warn!("Returning control locally: {reason}");
         true
     }
@@ -931,9 +941,14 @@ impl Core {
         // The owner can take its keyboard back without sending a message. Renew the
         // request on every click here, even if the last one appeared to succeed.
         if !self.cfg.read().unwrap().has_keyboard {
-            st.keyboard_claimed = true;
-            st.send(Msg::Focus);
+            self.borrow_keyboard(st);
         }
+    }
+
+    /// Ask the other computer to type here, until its own mouse is used or a pointer crosses.
+    fn borrow_keyboard(&self, st: &mut State) {
+        st.keyboard_claimed = true;
+        st.send(Msg::Focus);
     }
 
     /// A key was pressed on this computer's own keyboard for the first time: remember it, so
@@ -1312,7 +1327,7 @@ mod tests {
         let generation = core.st.lock().unwrap().clipboard_generation;
         core.mode.store(CONTROLLED, Ordering::SeqCst);
         core.transfer_clipboard(generation, None, |_| {
-            core.on_remote(Msg::Leave { ratio: 0.5 });
+            core.on_remote(Msg::Leave { ratio: 0.5, edge: false });
             Some((12, "late".into()))
         }, |_, _| unreachable!());
         assert!(rx.try_recv().is_err());
@@ -1350,7 +1365,7 @@ mod tests {
         let (core, old) = connected(false);
         let key = Msg::Key { hid: 4, down: true };
         core.replay.lock().unwrap().push_back(key.clone());
-        core.on_remote(Msg::Leave { ratio: 0.5 });
+        core.on_remote(Msg::Leave { ratio: 0.5, edge: false });
         assert!(core.replay.lock().unwrap().is_empty());
 
         core.replay.lock().unwrap().push_back(key);
@@ -1384,6 +1399,103 @@ mod tests {
             assert!(!owner.on_local_input(LocalEvent::Key { hid: 4, down: true }));
             assert!(!owner.on_local_input(LocalEvent::Key { hid: 4, down: false }));
         }
+    }
+
+    type Computer = (Core, crossbeam_channel::Receiver<Msg>);
+
+    /// Deliver what `from` sent.
+    fn relay(from: &Computer, to: &Computer) {
+        for msg in from.1.try_iter() {
+            to.0.on_remote(msg);
+        }
+    }
+
+    /// Two computers with a keyboard each, and the first one's pointer on the second.
+    fn visiting() -> (Computer, Computer) {
+        let (pc, mac) = (connected(true), connected(true));
+        for core in [&pc.0, &mac.0] {
+            core.cfg.write().unwrap().clipboard = false;
+        }
+        nearly_across(&pc.0);
+        assert!(pc.0.on_local_input(LocalEvent::Move { x: 799.0, y: 300.0, dx: 60.0, dy: 0.0 }));
+        relay(&pc, &mac);
+        assert!(pc.0.status().controlling && mac.0.status().controlled);
+        platform::events();
+        (pc, mac)
+    }
+
+    /// Push the visiting pointer back out over the edge it came in through.
+    fn push_back(pc: &Computer, mac: &Computer) {
+        for t in 0..3 {
+            mac.0.apply(Msg::Move { dx: -60.0, dy: 0.0, t: t * 8000 });
+        }
+        relay(mac, pc);
+        assert!(!pc.0.status().controlling && !mac.0.status().controlled);
+        relay(pc, mac);
+        platform::events();
+    }
+
+    #[test]
+    fn typing_here_keeps_the_other_computers_mouse_here() {
+        let (pc, mac) = visiting();
+        let key = |down| LocalEvent::Key { hid: 0x1A, down };
+        let own_mouse = |x| LocalEvent::Move { x, y: 300.0, dx: 100.0, dy: 0.0 };
+        for down in [true, true, false, true] {
+            assert!(!mac.0.on_local_input(key(down)), "types here");
+        }
+        assert!(!mac.0.on_local_input(own_mouse(300.0)));
+        assert!(mac.1.is_empty() && mac.0.status().controlled, "a palm on the trackpad while holding a key");
+        assert!(!mac.0.on_local_input(key(false)));
+
+        // Using this computer's own mouse still takes control back, and its keyboard stays.
+        assert!(!mac.0.on_local_input(own_mouse(400.0)));
+        relay(&mac, &pc);
+        assert!(!pc.0.status().controlling && !mac.0.status().controlled);
+        relay(&pc, &mac);
+        assert!(!mac.0.on_local_input(key(true)));
+    }
+
+    #[test]
+    fn the_keyboard_goes_along_when_the_pointer_crosses_back() {
+        let (pc, mac) = visiting();
+        // A key held while the pointer leaves is released where it was pressed.
+        let (held, typed) = (0x1A, 4);
+        assert!(!mac.0.on_local_input(LocalEvent::Key { hid: held, down: true }));
+        push_back(&pc, &mac);
+        assert!(mac.0.status().keyboard_to_peer);
+        assert!(!mac.0.on_local_input(LocalEvent::Key { hid: held, down: false }));
+        let key = |down| LocalEvent::Key { hid: typed, down };
+        for down in [true, false] {
+            assert!(mac.0.on_local_input(key(down)));
+            if down {
+                mac.0.on_local_input(LocalEvent::Move { x: 300.0, y: 300.0, dx: 100.0, dy: 0.0 });
+            }
+            relay(&mac, &pc);
+            assert_eq!(platform::events(), [key(down)]);
+            assert!(!pc.0.on_local_input(key(down)), "the PC's own keyboard types there, too");
+        }
+        // Clicking with the Mac's own mouse brings its keyboard back.
+        for down in [true, false] {
+            assert!(!mac.0.on_local_input(LocalEvent::Button { button: Button::Left, down }));
+        }
+        assert!(!mac.0.on_local_input(key(true)));
+
+        let (pc, mac) = visiting();
+        pc.0.cfg.write().unwrap().keyboard_follows_click = false;
+        push_back(&pc, &mac);
+        assert!(!mac.0.on_local_input(key(true)), "turned off");
+    }
+
+    #[test]
+    fn escape_on_the_controlled_computer_sends_the_pointer_home() {
+        let (pc, mac) = visiting();
+        for hid in [0xE0, 0xE2] {
+            assert!(!mac.0.on_local_input(LocalEvent::Key { hid, down: true }));
+        }
+        assert!(mac.0.on_local_input(LocalEvent::Key { hid: keymap::HID_ESCAPE, down: true }));
+        relay(&mac, &pc);
+        assert!(!pc.0.status().controlling && !mac.0.status().controlled);
+        assert!(pc.1.is_empty(), "the keyboard stays");
     }
 
     #[test]

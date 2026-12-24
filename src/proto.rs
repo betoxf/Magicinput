@@ -102,8 +102,13 @@ pub enum Msg {
     /// Controller -> target: the cursor crossed over the controller's `side` edge;
     /// `ratio` is the position along that edge (0..1).
     Enter { ratio: f64, side: Side },
-    /// Target -> controller: the cursor crossed back.
-    Leave { ratio: f64 },
+    /// Target -> controller: the cursor crossed back. `edge`: it was pushed over the edge, so the
+    /// target's keyboard goes along (see `EDGE_MARK` in net.rs for how it travels).
+    Leave {
+        ratio: f64,
+        #[serde(skip)]
+        edge: bool,
+    },
     /// `t`: sender clock in microseconds, used to spot movement that arrived late.
     Move { dx: f64, dy: f64, t: u64 },
     Button { button: Button, down: bool },
@@ -111,7 +116,8 @@ pub enum Msg {
     /// USB HID usage (page 7) so keys survive the trip between operating systems.
     Key { hid: u16, down: bool },
     Clipboard { text: String },
-    /// The sender was just clicked with its own mouse or trackpad: send your keyboard here.
+    /// The sender was just clicked with its own mouse or trackpad, or its pointer came back over
+    /// the edge: send your keyboard here.
     Focus,
     /// Only sent by MagicInput 0.4 (its trial status); ignored.
     Access { ok: bool },

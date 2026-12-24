@@ -379,7 +379,7 @@ impl Net {
                 let frame = read_frame(&mut stream)?;
                 let mut buf = vec![0u8; frame.len()];
                 let n = noise.lock().unwrap().read_message(&frame, &mut buf)?;
-                match postcard::from_bytes::<Msg>(&buf[..n])? {
+                match decode_msg(&buf[..n])? {
                     Msg::Ping => {}
                     m => {
                         // A reader can finish decrypting after a replacement has taken over.
@@ -882,12 +882,21 @@ fn write_msg(stream: &mut TcpStream, noise: &mut TransportState, msg: &Msg) -> R
 // A v7 reader decodes just the postcard value and ignores trailing bytes. Advertise
 // support inside the encrypted Hello so older peers can still pair and cross normally.
 const PIN_CAPABILITY: &[u8] = b"pin1";
+/// Follows a `Leave` whose pointer crossed the edge. Older peers ignore it, like the above.
+const EDGE_MARK: &[u8] = b"edge";
 
-fn encrypt_msg(noise: &mut TransportState, msg: &Msg) -> Res<Vec<u8>> {
+fn encode_msg(msg: &Msg) -> Res<Vec<u8>> {
     let mut plain = postcard::to_stdvec(msg)?;
     if matches!(msg, Msg::Hello { .. }) {
         plain.extend_from_slice(PIN_CAPABILITY);
+    } else if matches!(msg, Msg::Leave { edge: true, .. }) {
+        plain.extend_from_slice(EDGE_MARK);
     }
+    Ok(plain)
+}
+
+fn encrypt_msg(noise: &mut TransportState, msg: &Msg) -> Res<Vec<u8>> {
+    let plain = encode_msg(msg)?;
     if plain.len() + 16 > MAX_FRAME {
         return Err("message too large".into());
     }
@@ -895,6 +904,14 @@ fn encrypt_msg(noise: &mut TransportState, msg: &Msg) -> Res<Vec<u8>> {
     let n = noise.write_message(&plain, &mut buf)?;
     buf.truncate(n);
     Ok(buf)
+}
+
+fn decode_msg(plain: &[u8]) -> Res<Msg> {
+    let (mut msg, extra) = postcard::take_from_bytes(plain)?;
+    if let Msg::Leave { edge, .. } = &mut msg {
+        *edge = extra == EDGE_MARK;
+    }
+    Ok(msg)
 }
 
 fn read_msg(stream: &mut TcpStream, noise: &mut TransportState) -> Res<Msg> {
@@ -986,6 +1003,16 @@ mod tests {
             assert!(net.active.lock().unwrap().is_none());
             assert!(core.peer_os().is_none());
             assert!(core.status().last_peer.is_some());
+        }
+    }
+
+    #[test]
+    fn older_versions_still_read_a_leave_over_the_edge() {
+        for edge in [true, false] {
+            let bytes = encode_msg(&Msg::Leave { ratio: 0.25, edge }).unwrap();
+            assert_eq!(decode_msg(&bytes).unwrap(), Msg::Leave { ratio: 0.25, edge });
+            // How 0.10 and earlier decode it, and what they send.
+            assert_eq!(postcard::from_bytes::<Msg>(&bytes).unwrap(), Msg::Leave { ratio: 0.25, edge: false });
         }
     }
 
