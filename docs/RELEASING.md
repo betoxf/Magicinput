@@ -7,7 +7,7 @@ Releases are built on a Mac with a Developer ID certificate, an App Store Connec
 - Update `version` in `Cargo.toml`.
 - Add the changes to `CHANGELOG.md` and write `docs/releases/vX.Y.Z.md`.
 - If the UI changed, re-render the README images (see `docs/media-src/README.md`).
-- Commit on `main` and make sure CI is green.
+- Commit on `main`, run `./scripts/check-mac.sh`, and make sure the Windows CI is green.
 
 ## Build installers locally
 

@@ -174,6 +174,7 @@ Usually this takes a few seconds. After a few attempts with a wrong code, the co
 
 - *"Push the pointer firmly past the left or right edge of the screen and it continues on the other computer. Your keyboard follows it, and copied text comes along."*
 - *"If the other computer has no keyboard, yours follows your last click: click into a field with its own mouse and keep typing on this keyboard."*
+- *"You can use one computer's keyboard with the other one's mouse: typing doesn't send the mouse back. When that mouse crosses back, the keyboard goes along; click or move this computer's own mouse to bring it home."*
 - *"To make it exact, open MagicInput and drag the other computer to where it really sits under Displays. You can also move your iPad there."*
 - *"To bring the pointer home, press Control+Option+Esc on the Mac or Ctrl+Alt+Esc on the PC. You can also shake the mouse side to side with five broad, quick strokes."*
 

@@ -109,6 +109,7 @@ pub struct Config {
     pub share_usage: bool,
     /// The keyboard follows the last click: after clicking with one computer's own mouse,
     /// the other computer's keyboard types there too (unless this one has its own keyboard).
+    /// It also follows a pointer that crosses back over the edge, whoever has a keyboard.
     pub keyboard_follows_click: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_request: Option<InputRequest>,

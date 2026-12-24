@@ -8,9 +8,16 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 - **Report a problem**, next to the pointer-home hint in the panel and in the menu bar / tray menu, opens a GitHub bug report with your MagicInput and system versions filled in. Nothing else (names, pairing code, logs) goes into the link.
 
+## [0.11.0] - 2026-12-25
+
 ### Changed
 
 - A small gap now separates the two computers' screens. Touching the edge or sliding along it no longer switches computers; keep moving and the pointer still crosses instantly. Each computer decides when the pointer leaves its own screen, so update both.
+- **The keyboard follows a pointer that crosses back.** Bring the PC's mouse to the Mac and back, and the Mac's keyboard now types on the PC, too (and the other way round). Click or move the Mac's own mouse or trackpad to bring its keyboard back. Both computers need this version. `keyboard_follows_click = false` in the config file turns it off.
+
+### Fixed
+
+- Typing on a computer no longer sends the other computer's mouse home, so you can play or work with the Mac's keyboard and the PC's mouse together. A palm on the trackpad while holding a key doesn't either. Clicking, moving this computer's own mouse, or Control+Option+Esc (Ctrl+Alt+Esc) still does.
 
 ## [0.10.1] - 2026-12-20
 
@@ -178,6 +185,7 @@ First public release (superseded by 0.1.1; its downloads were withdrawn).
 - Signed and notarized universal macOS app; Windows build with its own icon.
 
 
+[0.11.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.0
 [0.10.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.10.1
 [0.10.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.10.0
 [0.9.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.9.1
