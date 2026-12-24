@@ -25,7 +25,7 @@ On Windows the panel is a separate executable so the service never loads the web
 ```
 
 - **Platform** (`src/platform/`): macOS uses a Quartz event tap to see input and `CGEventPost` to replay it; Windows uses low-level keyboard/mouse hooks and `SendInput`. Events MagicInput injects are tagged so its own hooks ignore them.
-- **Core** (`src/core.rs`): each computer is either *local*, *controlling the other* or *being controlled*. It detects the crossing edge (with a small gap between the screens, see `EdgePush`; the computer showing the pointer decides), hides and freezes the local pointer while forwarding, tracks the remote pointer, releases held keys and buttons when control moves, and swaps Ctrl/⌘ between Mac and Windows. While both are local, a click with one computer's own mouse claims the keyboard: it sends `Focus`, and the other computer forwards its keys there until it is clicked itself or its own mouse moves deliberately.
+- **Core** (`src/core.rs`): each computer is either *local*, *controlling the other* or *being controlled*. It detects the crossing edge (with a small gap between the screens, see `EdgePush`; the computer showing the pointer decides), hides and freezes the local pointer while forwarding, tracks the remote pointer, releases held keys and buttons when control moves, and swaps Ctrl/⌘ between Mac and Windows. While both are local, a click with one computer's own mouse claims the keyboard: it sends `Focus`, and the other computer forwards its keys there until it is clicked itself or its own mouse moves deliberately. The same happens when a pointer crosses back over the edge: the keyboard of the computer it leaves goes along. Typing on a controlled computer stays there and leaves the pointer alone; only its own mouse or the emergency shortcut takes control back.
 - **Pinned inputs** (`src/core/pinning.rs`) let each side send its own pointer, keyboard or both. While any pin is active, both sides suspend automatic switching. The hooks suppress the selected groups locally. Incoming movement starts at the current cursor and stays inside the user displays. Pins leave the desktop cursor visible so both sides can use each other's pointer. The panel submits a one-time `input_request` in the config using a ticket from the service status. Applying it or using the emergency shortcut changes the ticket. Each connection gets a new ticket, so a saved request cannot redirect input on reconnect.
 - **Geometry** (`src/geom.rs`): multi-display edges, entry points and the arrangement. An arrangement is stored in the coordinates of the computer it was made on and mirrored for the other one.
 - **Keys** (`src/keymap.rs`): macOS key codes and Windows scan codes are translated through USB HID usages, so each computer applies its own keyboard layout.
@@ -36,11 +36,11 @@ After the handshake both sides exchange `Hello` (name, OS, protocol version, scr
 
 | Message | Meaning |
 | --- | --- |
-| `Enter { ratio, side }` / `Leave { ratio }` | Control crosses over / back, at a position along the edge. |
+| `Enter { ratio, side }` / `Leave { ratio }` | Control crosses over / back, at a position along the edge. A `Leave` caused by the pointer crossing the edge, not by the target's own mouse, carries an `edge` suffix after the postcard value, which older readers ignore. |
 | `Move { dx, dy, t }` | Relative pointer movement in logical points, with the sender's timestamp. |
 | `Button`, `Wheel`, `Key { hid }` | Clicks, scrolling (Windows wheel units), keys as USB HID usages. |
 | `Clipboard { text }` | Copied text, sent when control moves. |
-| `Focus` | The sender was clicked with its own mouse: send your keys here (keyboard follows the click). |
+| `Focus` | The sender was clicked with its own mouse, or its pointer just came back over the edge: send your keys here. |
 | `Pin` | The sender is dedicating the named input groups to the receiver. An empty selection releases them. |
 | `ReturnInputs` | Stop lending inputs. Either computer can end pinning, and only the source can start it. |
 | `Layout` | The arrangement changed; the newest one wins. |
