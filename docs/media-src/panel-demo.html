@@ -969,6 +969,8 @@
       --screen-edge: rgba(255,255,255,.22); --bubble: rgba(40,40,44,.92); --bubble-text: #f5f5f7;
       --peer-a: #fafafa; --peer-b: #cfcfd4; --peer-text: #0d0d0f; --sheet: rgba(36,36,40,.94);
     }
+html.dark #studio { --link: #98c6ff; --caption: #e1e7fc;
+  background: radial-gradient(ellipse 95% 198% at 100% 100%, #324f80, transparent 88%), linear-gradient(115deg, #2e3142, #3b395a); }
 * { transition: none !important; animation: none !important; } body { background: transparent; }</style>
 <script>
 window.ipc = { postMessage() {} };
@@ -976,12 +978,12 @@ const params = new URLSearchParams(location.search);
 if (params.has('dark')) document.documentElement.classList.add('dark');
 window.addEventListener('load', () => {
   const sample = params.has('windows')
-    ? { os: 'windows', version: '0.10.0', name: 'Windows PC', code: 'K7QP-3MZD', swap: true, clipboard: true, tray: true,
+    ? { os: 'windows', version: '0.11.1', name: 'Windows PC', code: 'K7QP-3MZD', swap: true, clipboard: true, tray: true,
         mouse_speed: 1, scroll_speed: 1, login: true, running: true, peer: 'MacBook Pro', peer_os: 'Mac',
         controlling: false, controlled: false,
         screens: [{ x: 0, y: 0, w: 1707, h: 960, name: 'Display 1', id: 1, main: true }],
         peer_size: { w: 1512, h: 982 }, placement: { side: 'left', offset: 0, length: 960 } }
-    : { os: 'mac', version: '0.10.0', name: 'MacBook Pro', code: 'K7QP-3MZD', swap: true, clipboard: true, tray: true,
+    : { os: 'mac', version: '0.11.1', name: 'MacBook Pro', code: 'K7QP-3MZD', swap: true, clipboard: true, tray: true,
         mouse_speed: 1.15, scroll_speed: 0.9, login: true, running: true, peer: 'Windows PC', peer_os: 'Windows',
         controlling: params.has('controlling'), controlled: false,
         screens: [{ x: 0, y: 0, w: 1512, h: 982, name: 'Built-in', id: 1, main: true }, { x: 1512, y: 40, w: 1180, h: 820, name: 'iPad', id: 2, main: false }],
@@ -992,7 +994,12 @@ window.addEventListener('load', () => {
     sample.screens = sample.screens.slice(0, 1);
   }
   sample.input_ticket = 'demo';
-  sample.hide_studio_apps = true;
+  sample.hide_studio_apps = params.has('pairing');
+  sample.promotions = [
+    { id: 'usagebar', title: 'Usagebar', caption: 'Track AI limits and reset times in your Mac menu bar.' },
+    { id: 'ucu', title: 'Universal Computer Use', caption: 'Give your AI its own desktop while you keep working.' },
+    { id: 'xatlas', title: 'xAtlas', caption: 'Bring your coding agents together in one workspace.' },
+  ];
   sample.update = { state: params.has('windows') ? 'store' : 'idle' };
   sample.status = 'Connected to ' + sample.peer;
   render(sample);

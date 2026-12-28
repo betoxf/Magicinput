@@ -4,6 +4,17 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-28
+
+### Fixed
+
+- Closed settings sheets no longer cast a dark band over the bottom of the Mac and Windows panels.
+
+### Changed
+
+- The panel shows the return shortcut as individual keys and marks an active Business license with a checkmark.
+- Spotlight cards on free direct downloads now identify Bullfighter Studio. Business licenses and Microsoft Store installs remain ad-free.
+
 ## [0.11.0] - 2026-12-25
 
 ### Changed
@@ -181,6 +192,7 @@ First public release (superseded by 0.1.1; its downloads were withdrawn).
 - Signed and notarized universal macOS app; Windows build with its own icon.
 
 
+[0.11.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.1
 [0.11.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.0
 [0.10.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.10.1
 [0.10.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.10.0
