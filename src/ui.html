@@ -58,14 +58,17 @@
   .round svg { width: 15px; height: 15px; }
 
   /* Keep offscreen sheets out of the WebView's scroll area when a control gets focus. */
-  .panel { position: relative; overflow: clip; }
+  .panel { position: relative; overflow: clip; border-radius: 16px; }
   .scrim { position: absolute; inset: 0; border-radius: 16px; background: rgba(0,0,0,.18); opacity: 0; pointer-events: none; transition: opacity .2s; }
   .sheet { position: absolute; left: 8px; right: 8px; bottom: 8px; padding: 12px; border-radius: 16px;
     background: var(--sheet); box-shadow: 0 -6px 30px rgba(0,0,0,.18), inset 0 0 0 .5px var(--edge);
     -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6);
-    transform: translateY(calc(100% + 16px)); transition: transform .28s cubic-bezier(.2,.9,.3,1); }
+    /* Stop closed sheets from stacking their shadows over the footer. */
+    visibility: hidden; opacity: 0; transform: translateY(calc(100% + 16px));
+    transition: transform .28s cubic-bezier(.2,.9,.3,1), opacity .2s, visibility 0s .28s; }
   .panel.pairing .scrim, .panel.licensing .scrim, .panel.updates .scrim, .panel.privacy .scrim, .panel.inputs .scrim { opacity: 1; pointer-events: auto; }
-  .panel.pairing #sheet, .panel.licensing #psheet, .panel.updates #usheet, .panel.privacy #privacySheet, .panel.inputs #inputSheet { transform: none; }
+  .panel.pairing #sheet, .panel.licensing #psheet, .panel.updates #usheet, .panel.privacy #privacySheet, .panel.inputs #inputSheet {
+    visibility: visible; opacity: 1; transform: none; transition-delay: 0s; }
   #inputSheet { max-height: calc(100% - 16px); overflow-y: auto; }
   #inputTarget, #inputSource { overflow-wrap: anywhere; margin: 0 3px 10px; }
   #inputSource { margin-top: 9px; }
@@ -202,10 +205,19 @@
     box-shadow: inset 0 0 0 .5px var(--edge); }
   input[type=text]:focus { box-shadow: inset 0 0 0 1.5px var(--accent); }
   input[type=text]::placeholder { color: var(--faint); text-transform: none; letter-spacing: 0; font: 400 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
-  footer { text-align: center; color: var(--faint); font-size: 10.5px; padding: 10px 0 0; }
-  footer button { color: var(--muted); font: inherit; background: transparent; border: 0; padding: 3px 4px 0; }
-  footer button:hover, footer button.available { color: var(--text); }
-  footer button.available { font-weight: 600; }
+  footer { display: grid; justify-items: center; gap: 6px; padding-top: 12px; font-size: 11px; }
+  #escHint, .footerLinks { display: flex; align-items: center; gap: 8px; }
+  #escHint { color: var(--muted); }
+  #homeKeys { display: flex; gap: 3px; }
+  #homeKeys kbd { min-width: 18px; padding: 0 4px; text-align: center; font: inherit; font-weight: 500; line-height: 17px;
+    color: var(--text); background: var(--card); border-radius: 4px; box-shadow: inset 0 0 0 .5px var(--edge), 0 1px 0 var(--track); }
+  footer button { position: relative; color: var(--text); opacity: .72; font: inherit; font-weight: 500;
+    background: transparent; border: 0; border-radius: 6px; padding: 4px 7px; min-height: 24px; }
+  footer button + button::before { content: ""; position: absolute; left: -4.5px; top: 7px; bottom: 7px; width: 1px; background: var(--track); }
+  footer button:hover, footer button:focus-visible { background: var(--card); opacity: 1; }
+  #plink svg { width: 12px; height: 12px; margin-right: 4px; vertical-align: -2px; }
+  #plink:not(.licensed) svg { display: none; }
+  footer button.available { font-weight: 600; opacity: 1; }
   input[type=checkbox] { margin: 0; accent-color: var(--accent); }
   .row[hidden] { display: none; }
   #studio {
@@ -218,6 +230,7 @@
   }
   #studioLink { display: block; width: 100%; border: 0; border-radius: inherit; min-height: 102px; padding: 11px 37% 11px 12px;
     background: none; color: var(--text); font: inherit; text-align: left; overflow-wrap: anywhere; }
+  .studioByline { display: block; color: var(--caption); font-size: 10.5px; font-weight: 550; margin-bottom: 3px; }
   #studioTitle { display: block; font-size: 13px; font-weight: 650; }
   #studioCaption { display: block; color: var(--caption); font-size: 11.5px; margin: 3px 0 6px; text-wrap: balance; }
   .studioAction { color: var(--link); font-size: 11.5px; font-weight: 600; }
@@ -302,6 +315,7 @@
 
   <div class="card" id="studio" role="group" aria-label="More from Bullfighter Studio" aria-roledescription="carousel" hidden>
     <button id="studioLink">
+      <span class="studioByline">More from Bullfighter Studio</span>
       <span id="studioTitle"></span><span id="studioCaption"></span>
       <span class="studioAction">Learn more <span aria-hidden="true">↗</span></span>
       <svg class="studioArt usagebar" viewBox="0 0 108 82" aria-hidden="true">
@@ -367,9 +381,18 @@
   </div>
 
   <footer>
-    <div><span id="escHint"></span><span aria-hidden="true"> · </span><button id="report">Report a problem</button></div>
-    <button id="plink"></button><span id="updateLink"><span aria-hidden="true"> · </span><button id="updates" title="Check GitHub for new releases">Check for updates</button></span>
-    <span aria-hidden="true"> · </span><button id="privacy">Privacy</button>
+    <div id="escHint">
+      <span id="homeKeys" role="img"><kbd id="ctrlKey"></kbd><kbd id="altKey"></kbd><kbd>Esc</kbd></span>
+      <span id="escAction"></span>
+    </div>
+    <div class="footerLinks">
+      <button id="plink"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8l2 2 4-4"/></svg><span id="planLabel"></span></button>
+      <button id="updates" title="Check GitHub for new releases">Check for updates</button>
+    </div>
+    <div class="footerLinks">
+      <button id="report">Report a problem</button>
+      <button id="privacy">Privacy</button>
+    </div>
   </footer>
 
   <div class="scrim" id="scrim"></div>
@@ -900,16 +923,21 @@
       : 'Open MagicInput on the other computer and enter its code here. Keep both on the same network.';
     // Licensing (footer link and sheet): free for personal use, a key for businesses.
     const plan = { monthly: 'Monthly', yearly: 'Yearly', lifetime: 'Lifetime' }[s.license] || s.license;
-    const label = s.license ? 'Business license' : 'Free for personal use';
-    $('escHint').textContent = (mac ? '⌃⌥Esc' : 'Ctrl+Alt+Esc') + (pinned(s) ? ' returns all inputs' : ' brings the pointer home');
-    $('plink').textContent = label;
+    $('homeKeys').setAttribute('aria-label', shortcut(s));
+    $('homeKeys').title = shortcut(s);
+    $('ctrlKey').textContent = mac ? '⌃' : 'Ctrl';
+    $('altKey').textContent = mac ? '⌥' : 'Alt';
+    $('escAction').textContent = pinned(s) ? 'to return all inputs' : 'to bring the pointer home';
+    $('planLabel').textContent = s.license ? 'Business license' : 'Free for personal use';
+    $('plink').classList.toggle('licensed', !!s.license);
+    $('plink').title = s.license ? 'Business license active' : 'Business licensing';
     const { state, version } = s.update;
     renderStudio(s);
     $('usageRow').hidden = !s.usage_available;
     $('usageOff').hidden = !!s.usage_available;
     $('shareUsage').checked = !!s.share_usage;
     const available = state === 'available';
-    $('updateLink').hidden = state === 'store';
+    $('updates').hidden = state === 'store';
     $('updates').textContent = available ? 'Update to v' + version : 'Check for updates';
     $('updates').classList.toggle('available', available);
     $('installed').textContent = 'Installed version ' + s.version;

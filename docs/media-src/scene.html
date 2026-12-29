@@ -11,6 +11,7 @@
   .bar svg { width: 25px; height: 18px; }
   .dot { width: 14px; height: 14px; border-radius: 4px; border: 1.6px solid currentColor; opacity: .75; }
   .glass { position: absolute; top: 36px; right: 120px; width: 360px; height: 560px; border-radius: 16px; overflow: hidden;
+    transform: scale(.86); transform-origin: top center;
     background: rgba(246,246,248,.72); backdrop-filter: blur(30px) saturate(1.6); box-shadow: 0 30px 80px rgba(30,20,80,.28), 0 0 0 .5px rgba(0,0,0,.12); }
   body.dark .glass { background: rgba(32,32,36,.72); box-shadow: 0 30px 80px rgba(0,0,0,.55), 0 0 0 .5px rgba(255,255,255,.12); }
   iframe { border: 0; width: 360px; height: 560px; background: transparent; }
@@ -21,7 +22,7 @@
 </style></head><body>
 <div class="bar"><span class="dot"></span><span class="dot" style="border-radius:50%"></span><span class="ic on"><svg xmlns="http://www.w3.org/2000/svg" viewBox="235 286 554 452"><path d="M341 306 H529 A86 86 0 0 1 615 392 V580 A86 86 0 0 1 529 666 H341 A86 86 0 0 1 255 580 V392 A86 86 0 0 1 341 306 Z M495 358 H683 A86 86 0 0 1 769 444 V632 A86 86 0 0 1 683 718 H495 A86 86 0 0 1 409 632 V444 A86 86 0 0 1 495 358 Z" fill="currentColor" fill-rule="evenodd"/></svg> </span><span>Wed 9:41</span></div>
 <div class="caption"><h2>One keyboard.<br>One mouse.<br>Two computers.</h2><p>Move the pointer between two Macs or a Mac and a Windows PC. Your keyboard and clipboard follow.</p></div>
-<div class="glass"><iframe id="f" src="panel-demo.html"></iframe></div>
+<div class="glass"><iframe id="f"></iframe></div>
 <script>
   const q = new URLSearchParams(location.search);
   if (q.has('dark')) document.body.classList.add('dark');
