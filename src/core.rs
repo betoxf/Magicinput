@@ -583,17 +583,22 @@ impl Core {
             Msg::ReturnInputs if st.pins.ticket.is_some() => self.send_inputs(&mut st, Inputs::default()),
             Msg::Enter { .. } | Msg::Leave { .. } | Msg::Focus if st.pins.active() => {}
             Msg::Enter { ratio, side: their_side } => {
-                if Instant::now() < st.recovery_until {
-                    st.send(Msg::Leave { ratio, edge: false });
-                    return;
-                }
-                st.clipboard_generation += 1;
-                st.blocked_since = None;
                 if mode == REMOTE {
                     // Both pushed at once; let theirs win and give ours back.
                     self.release_forwarded(&mut st);
                     self.come_home(&mut st, 0.5);
                 }
+                // With the screens off, their pointer would be lost here: send it straight back.
+                let asleep = platform::displays_asleep();
+                if asleep || Instant::now() < st.recovery_until {
+                    if asleep {
+                        info!("The displays are asleep: sending the pointer back");
+                    }
+                    st.send(Msg::Leave { ratio, edge: false });
+                    return;
+                }
+                st.clipboard_generation += 1;
+                st.blocked_since = None;
                 // Leaving their right edge means arriving at our left edge.
                 let side = their_side.opposite();
                 st.active_side = side;
@@ -1000,7 +1005,8 @@ impl Core {
     fn refresh_displays(&self, st: &mut State) {
         if st.displays.is_empty() || st.displays_at.elapsed() > Duration::from_secs(2) {
             let displays = platform::displays();
-            if st.displays != displays {
+            // Without any, the pointer couldn't find the edge that leads back.
+            if !displays.is_empty() && st.displays != displays {
                 st.displays = displays;
                 self.update_placement(st);
             }
@@ -1572,6 +1578,36 @@ mod tests {
         let sent: Vec<Msg> = rx.try_iter().collect();
         let key = |hid, down| Msg::Key { hid, down };
         assert_eq!(sent, [key(0xE0, true), key(0xE0, false), key(4, true), key(4, true), key(4, true), key(4, false)]);
+    }
+
+    #[test]
+    fn sleeping_displays_send_the_pointer_back_and_never_trap_it() {
+        let (pc, mac) = (connected(true), connected(true));
+        for core in [&pc.0, &mac.0] {
+            core.cfg.write().unwrap().clipboard = false;
+        }
+        let cross = || {
+            pc.0.st.lock().unwrap().last_switch = Instant::now() - Duration::from_secs(1);
+            nearly_across(&pc.0);
+            assert!(pc.0.on_local_input(LocalEvent::Move { x: 799.0, y: 300.0, dx: 60.0, dy: 0.0 }));
+        };
+        cross();
+        platform::sleep_displays(true);
+        relay(&pc, &mac);
+        assert!(!mac.0.status().controlled);
+        relay(&mac, &pc);
+        assert!(!pc.0.status().controlling);
+        assert!(!pc.0.on_local_input(LocalEvent::Key { hid: 4, down: true }), "back to normal");
+        assert!(pc.1.is_empty() && mac.1.is_empty(), "the Mac's keyboard stays, too");
+
+        // The displays go to sleep while the pointer is already there.
+        platform::sleep_displays(false);
+        cross();
+        relay(&pc, &mac);
+        assert!(mac.0.status().controlled);
+        platform::sleep_displays(true);
+        mac.0.st.lock().unwrap().displays_at = Instant::now() - Duration::from_secs(5);
+        push_back(&pc, &mac);
     }
 
     #[test]

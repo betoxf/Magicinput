@@ -199,6 +199,11 @@ pub fn displays() -> Vec<Rect> {
     out
 }
 
+/// Only macOS is known to stop reporting its screens while they're off.
+pub fn displays_asleep() -> bool {
+    false
+}
+
 pub fn cursor_position() -> (f64, f64) {
     let mut cur = POINT { x: 0, y: 0 };
     unsafe { GetCursorPos(&mut cur) };
