@@ -23,6 +23,13 @@
       --peer-a: #fafafa; --peer-b: #cfcfd4; --peer-text: #0d0d0f; --sheet: rgba(36,36,40,.94);
     }
   }
+  /* Acrylic alone is too pale to read against, so Windows gets a nearly solid background. */
+  [data-os=windows] { --card: rgba(255,255,255,.78); --edge: rgba(0,0,0,.09);
+    background: rgba(238,240,245,.92); box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
+  @media (prefers-color-scheme: dark) {
+    [data-os=windows] { --card: rgba(255,255,255,.07); --edge: rgba(255,255,255,.09);
+      background: rgba(28,28,32,.92); box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); }
+  }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: transparent; color: var(--text); overflow: hidden;
     font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
@@ -852,7 +859,8 @@
 
   // Shown again (kept hidden in between): refresh and replay the entrance.
   window.reopen = s => {
-    $('panel').classList.remove('in');
+    // Windows can draw the panel before this runs, so fading in again would flicker.
+    if (s.os !== 'windows') $('panel').classList.remove('in');
     $('studioClosed').hidden = true;
     if (!studio.hidden && !studioPaused) selectCard(studioIndex + 1);
     pairing(false);
@@ -978,12 +986,12 @@ const params = new URLSearchParams(location.search);
 if (params.has('dark')) document.documentElement.classList.add('dark');
 window.addEventListener('load', () => {
   const sample = params.has('windows')
-    ? { os: 'windows', version: '0.11.1', name: 'Windows PC', code: 'K7QP-3MZD', swap: true, clipboard: true, tray: true,
+    ? { os: 'windows', version: '0.11.2', name: 'Windows PC', code: 'K7QP-3MZD', swap: true, clipboard: true, tray: true,
         mouse_speed: 1, scroll_speed: 1, login: true, running: true, peer: 'MacBook Pro', peer_os: 'Mac',
         controlling: false, controlled: false,
         screens: [{ x: 0, y: 0, w: 1707, h: 960, name: 'Display 1', id: 1, main: true }],
         peer_size: { w: 1512, h: 982 }, placement: { side: 'left', offset: 0, length: 960 } }
-    : { os: 'mac', version: '0.11.1', name: 'MacBook Pro', code: 'K7QP-3MZD', swap: true, clipboard: true, tray: true,
+    : { os: 'mac', version: '0.11.2', name: 'MacBook Pro', code: 'K7QP-3MZD', swap: true, clipboard: true, tray: true,
         mouse_speed: 1.15, scroll_speed: 0.9, login: true, running: true, peer: 'Windows PC', peer_os: 'Windows',
         controlling: params.has('controlling'), controlled: false,
         screens: [{ x: 0, y: 0, w: 1512, h: 982, name: 'Built-in', id: 1, main: true }, { x: 1512, y: 40, w: 1180, h: 820, name: 'iPad', id: 2, main: false }],
