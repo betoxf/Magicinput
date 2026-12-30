@@ -12,7 +12,7 @@ Thanks to [@nmb0725](https://github.com/nmb0725), who found, diagnosed and fixed
 
 - The background service on a Mac no longer uses a little more memory with every movement, click and key it receives.
 - The pointer comes straight back from a Mac whose displays are asleep, instead of getting stuck there. The displays stay off.
-- Modifier keys no longer stick when a held key repeats, when both computers cross over at once, or with keyboards and input methods that report modifiers differently. AltGr on a Windows keyboard no longer presses Control on the Mac as well.
+- Modifier keys no longer stick when a held key repeats, when both computers cross over at once, or with keyboards and input methods that report modifiers differently. AltGr on a Windows keyboard no longer reaches the Mac as Ctrl and Alt together.
 - The Windows panel is readable in light and dark mode, and stays open when you reopen it from the tray.
 - A hidden settings panel no longer redraws every second.
 
