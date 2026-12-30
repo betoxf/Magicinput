@@ -40,7 +40,7 @@ Compare the hash to the `MagicInput-Setup.exe` line in [SHA256SUMS.txt](https://
 brew install --cask betoxf/tap/magicinput
 ```
 
-For an existing Homebrew installation, run `brew update` followed by `brew upgrade --cask magicinput`.
+For an existing Homebrew installation, run `brew update` followed by `brew upgrade --cask magicinput`. **Then open MagicInput again.** Homebrew stops it during the upgrade, and sharing resumes once you open it.
 
 </details>
 
