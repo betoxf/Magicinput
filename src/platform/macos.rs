@@ -81,6 +81,9 @@ unsafe extern "C" {
     fn CGDisplayHideCursor(display: u32) -> i32;
     fn CGDisplayShowCursor(display: u32) -> i32;
     fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGGetOnlineDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayIsAsleep(display: u32) -> u32;
+    fn CGDisplayMirrorsDisplay(display: u32) -> u32;
     fn CGDisplayBounds(display: u32) -> CGRect;
     fn CGDisplayIsMain(display: u32) -> u32;
     fn CGDisplayVendorNumber(display: u32) -> u32;
@@ -391,21 +394,38 @@ fn is_ucu_desktop(vendor: u32, model: u32) -> bool {
     vendor == UCU && model == UCU
 }
 
+type DisplayQuery = unsafe extern "C" fn(u32, *mut u32, *mut u32) -> i32;
+
+/// The user's displays that macOS returns for `query`.
+fn user_displays(query: DisplayQuery) -> Vec<u32> {
+    let mut ids = [0u32; 16];
+    let mut n = 0u32;
+    if unsafe { query(16, ids.as_mut_ptr(), &mut n) } != 0 {
+        return Vec::new();
+    }
+    ids[..n as usize].iter().copied().filter(|&id| !is_agent_display(id)).collect()
+}
+
 /// User displays shared by the panel, input routing and the screens we advertise.
 pub fn display_list() -> Vec<(u32, Rect, bool)> {
-    unsafe {
-        let mut ids = [0u32; 16];
-        let mut n = 0u32;
-        CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut n);
-        ids[..n as usize]
-            .iter()
-            .filter(|&&id| !is_agent_display(id))
-            .map(|&id| {
-                let b = CGDisplayBounds(id);
-                (id, Rect { x: b.origin.x, y: b.origin.y, w: b.size.width, h: b.size.height }, CGDisplayIsMain(id) != 0)
-            })
-            .collect()
+    let mut ids = user_displays(CGGetActiveDisplayList);
+    if ids.is_empty() {
+        // Sleeping displays aren't active, but they are still online and keep their place.
+        ids = user_displays(CGGetOnlineDisplayList);
+        ids.retain(|&id| unsafe { CGDisplayMirrorsDisplay(id) } == 0);
     }
+    ids.into_iter()
+        .map(|id| unsafe {
+            let b = CGDisplayBounds(id);
+            (id, Rect { x: b.origin.x, y: b.origin.y, w: b.size.width, h: b.size.height }, CGDisplayIsMain(id) != 0)
+        })
+        .filter(|(_, r, _)| r.w >= 1.0 && r.h >= 1.0)
+        .collect()
+}
+
+/// No screen is on to show a pointer. Agent desktops don't count: nobody can see them.
+pub fn displays_asleep() -> bool {
+    user_displays(CGGetActiveDisplayList).into_iter().all(|id| unsafe { CGDisplayIsAsleep(id) } != 0)
 }
 
 /// Move a display in the arrangement, like dragging it in System Settings → Displays.
