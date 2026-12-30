@@ -276,13 +276,9 @@ pub fn run(background: bool) {
                         status_line(&st)
                     });
                 }
-                if let Some((_, wv)) = &win {
-                    let next = monitor_names(target);
-                    #[cfg(target_os = "macos")]
-                    if loaded && next.regular != names.regular {
-                        let _ = wv.evaluate_script(&format!("setWallpapers({})", wallpapers()));
-                    }
-                    names = next;
+                // A hidden panel catches up when it's shown again.
+                if (shown || !loaded) && let Some((_, wv)) = &win {
+                    refresh_screens(target, wv, loaded, &mut names);
                     let _ = wv.evaluate_script(&format!("render({})", state(&st, login, &names, &release)));
                 }
             }
@@ -430,6 +426,7 @@ pub fn run(background: bool) {
                 // Kept from last time (icon mode): attach it again and replay the entrance.
                 Some((w, wv)) if loaded && !w.is_visible() => {
                     place(w, anchor, height);
+                    refresh_screens(target, wv, loaded, &mut names);
                     let _ = wv.evaluate_script(&format!("reopen({})", state(&status::read(), login, &names, &release)));
                     w.set_visible(true);
                     w.set_focus();
@@ -494,6 +491,17 @@ fn open_window(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy
     }
     let _ = proxy.send_event(UserEvent::Tick);
     Some((window, webview))
+}
+
+/// Pick up screens that were added, removed or renamed, along with their wallpapers.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn refresh_screens(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, wv: &WebView, loaded: bool, names: &mut MonitorNames) {
+    let next = monitor_names(target);
+    #[cfg(target_os = "macos")]
+    if loaded && next.regular != names.regular {
+        let _ = wv.evaluate_script(&format!("setWallpapers({})", wallpapers()));
+    }
+    *names = next;
 }
 
 /// Hide the panel. With the icon on it's kept for next time (opens instantly); otherwise it's
