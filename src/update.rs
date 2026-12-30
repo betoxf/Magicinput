@@ -5,6 +5,7 @@ use std::process::Command;
 /// Only this fixed URL can open in a browser, never the redirect returned by the check.
 pub const RELEASES_URL: &str = "https://github.com/betoxf/Magicinput/releases/latest";
 const TAG_URL: &str = "https://github.com/betoxf/Magicinput/releases/tag/";
+const ISSUE_URL: &str = "https://github.com/betoxf/Magicinput/issues/new";
 
 #[derive(Debug, PartialEq, serde::Serialize)]
 #[serde(tag = "state", content = "version", rename_all = "snake_case")]
@@ -75,9 +76,61 @@ pub fn check() -> State {
     }
 }
 
+/// A new bug report on GitHub, with this computer's MagicInput and system versions filled in.
+/// Nothing else (no names, pairing code or logs) goes into the link.
+pub fn report_url() -> String {
+    format!(
+        "{ISSUE_URL}?template=bug_report.yml&version={}&systems={}",
+        encode(env!("CARGO_PKG_VERSION")),
+        encode(&system())
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn system() -> String {
+    let v = Command::new("/usr/bin/sw_vers").arg("-productVersion").output().ok();
+    let v = v.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    format!("macOS {v}").trim().to_string()
+}
+
+#[cfg(windows)]
+fn system() -> String {
+    use std::os::windows::process::CommandExt;
+    // "Microsoft Windows [Version 10.0.22631.4317]"
+    let out = Command::new("cmd").args(["/c", "ver"]).creation_flags(0x0800_0000).output().ok();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let build: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect();
+    let build = build.trim_matches('.');
+    // Windows 11 still reports 10.0; builds from 22000 on are Windows 11.
+    let name = match build.split('.').nth(2).and_then(|b| b.parse::<u32>().ok()) {
+        Some(b) if b >= 22000 => "Windows 11",
+        Some(_) => "Windows 10",
+        None => "Windows",
+    };
+    if build.is_empty() { name.into() } else { format!("{name} ({build})") }
+}
+
+/// Percent-encode a query value.
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_link_carries_only_versions() {
+        let url = report_url();
+        assert!(url.starts_with("https://github.com/betoxf/Magicinput/issues/new?template=bug_report.yml&version="));
+        assert!(url.contains(&format!("version={}", env!("CARGO_PKG_VERSION"))));
+        assert_eq!(encode("macOS 15.5 & more"), "macOS%2015.5%20%26%20more");
+    }
 
     #[test]
     fn only_newer_stable_releases_are_offered() {
