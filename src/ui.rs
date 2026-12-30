@@ -43,6 +43,9 @@ enum UserEvent {
     /// Start-at-login finished changing (it can take a moment, or an admin prompt on Windows).
     LoginChanged,
     UpdateChecked(update::State),
+    /// Another window came to the front (Windows; see `watch_activation`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Deactivated,
 }
 
 struct Tray {
@@ -201,6 +204,7 @@ pub fn run(background: bool) {
     // The current panel has finished loading once (so it can be re-shown as is).
     let mut loaded = false;
     let mut closed_at = std::time::Instant::now() - Duration::from_secs(5);
+    let mut shown_at = closed_at;
     #[cfg(windows)]
     let store = crate::packaged();
     #[cfg(not(windows))]
@@ -277,13 +281,9 @@ pub fn run(background: bool) {
                         status_line(&st)
                     });
                 }
-                if let Some((_, wv)) = &win {
-                    let next = monitor_names(target);
-                    #[cfg(target_os = "macos")]
-                    if loaded && next.regular != names.regular {
-                        let _ = wv.evaluate_script(&format!("setWallpapers({})", wallpapers()));
-                    }
-                    names = next;
+                // A hidden panel catches up when it's shown again.
+                if (shown || !loaded) && let Some((_, wv)) = &win {
+                    refresh_screens(target, wv, loaded, &mut names);
                     let _ = wv.evaluate_script(&format!("render({})", state(&st, login, &names, &release)));
                 }
             }
@@ -334,6 +334,7 @@ pub fn run(background: bool) {
                             w.set_visible(true);
                             w.set_focus();
                             shown = true;
+                            shown_at = std::time::Instant::now();
                             #[cfg(target_os = "macos")]
                             let _ = wv.evaluate_script(&format!("setWallpapers({})", wallpapers()));
                             #[cfg(not(target_os = "macos"))]
@@ -403,9 +404,20 @@ pub fn run(background: bool) {
             // Dropping the window frees the web view entirely.
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => win = None,
             // Like a menu: clicking anywhere else closes the panel.
-            Event::WindowEvent { event: WindowEvent::Focused(false), .. } if shown => {
+            Event::WindowEvent { event: WindowEvent::Focused(false), .. } if shown && !cfg!(windows) => {
                 close_panel(&mut win, &mut shown, tray.is_some());
                 closed_at = std::time::Instant::now();
+            }
+            Event::UserEvent(UserEvent::Deactivated) if shown => {
+                // The taskbar can take the focus back while its own flyout closes.
+                if shown_at.elapsed() < Duration::from_millis(350)
+                    && let Some((w, _)) = &win
+                {
+                    w.set_focus();
+                } else {
+                    close_panel(&mut win, &mut shown, tray.is_some());
+                    closed_at = std::time::Instant::now();
+                }
             }
             _ => {}
         }
@@ -432,10 +444,12 @@ pub fn run(background: bool) {
                 // Kept from last time (icon mode): attach it again and replay the entrance.
                 Some((w, wv)) if loaded && !w.is_visible() => {
                     place(w, anchor, height);
+                    refresh_screens(target, wv, loaded, &mut names);
                     let _ = wv.evaluate_script(&format!("reopen({})", state(&status::read(), login, &names, &release)));
                     w.set_visible(true);
                     w.set_focus();
                     shown = true;
+                    shown_at = std::time::Instant::now();
                 }
                 // Still loading: it shows itself once drawn.
                 Some(_) if !shown => {}
@@ -493,9 +507,46 @@ fn open_window(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy
     #[cfg(windows)]
     {
         let _ = window_vibrancy::apply_acrylic(&window, None);
+        watch_activation(&window, proxy.clone());
     }
     let _ = proxy.send_event(UserEvent::Tick);
     Some((window, webview))
+}
+
+/// On Windows, focus moving into the web page looks like the window losing it, so the panel goes
+/// by activation instead: that only ends when another window comes to the front.
+#[cfg(windows)]
+fn watch_activation(w: &Window, proxy: EventLoopProxy<UserEvent>) {
+    use tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WA_INACTIVE, WM_ACTIVATE, WM_NCDESTROY};
+
+    const ID: usize = 1;
+    unsafe extern "system" fn watch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, proxy: usize) -> LRESULT {
+        let proxy = proxy as *mut EventLoopProxy<UserEvent>;
+        unsafe {
+            if msg == WM_ACTIVATE && wparam as u32 & 0xFFFF == WA_INACTIVE {
+                let _ = (*proxy).send_event(UserEvent::Deactivated);
+            } else if msg == WM_NCDESTROY {
+                RemoveWindowSubclass(hwnd, Some(watch), ID);
+                drop(Box::from_raw(proxy));
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+    }
+    unsafe { SetWindowSubclass(w.hwnd() as HWND, Some(watch), ID, Box::into_raw(Box::new(proxy)) as usize) };
+}
+
+/// Pick up screens that were added, removed or renamed, along with their wallpapers.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn refresh_screens(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, wv: &WebView, loaded: bool, names: &mut MonitorNames) {
+    let next = monitor_names(target);
+    #[cfg(target_os = "macos")]
+    if loaded && next.regular != names.regular {
+        let _ = wv.evaluate_script(&format!("setWallpapers({})", wallpapers()));
+    }
+    *names = next;
 }
 
 /// Hide the panel. With the icon on it's kept for next time (opens instantly); otherwise it's
@@ -536,6 +587,7 @@ fn place(w: &Window, anchor: Option<tray_icon::Rect>, height: f64) {
         None => (mx + mw - PANEL_W - 12.0, my + mh - height - 60.0),
     };
     let x = x.clamp(mx + 8.0, mx + mw - PANEL_W - 8.0);
+    let y = y.min(my + mh - height - 8.0).max(my + 8.0);
     w.set_outer_position(LogicalPosition::new(x, y));
 }
 

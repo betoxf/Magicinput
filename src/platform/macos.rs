@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use objc2::rc::autoreleasepool;
+
 use super::{MAGIC, core};
 use crate::core::LocalEvent;
 use crate::geom::Rect;
@@ -79,6 +81,9 @@ unsafe extern "C" {
     fn CGDisplayHideCursor(display: u32) -> i32;
     fn CGDisplayShowCursor(display: u32) -> i32;
     fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGGetOnlineDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayIsAsleep(display: u32) -> u32;
+    fn CGDisplayMirrorsDisplay(display: u32) -> u32;
     fn CGDisplayBounds(display: u32) -> CGRect;
     fn CGDisplayIsMain(display: u32) -> u32;
     fn CGDisplayVendorNumber(display: u32) -> u32;
@@ -263,10 +268,7 @@ extern "C" fn tap_callback(_proxy: Ref, ty: u32, ev: Ref, _refcon: Ref) -> Ref {
                     core.on_local_input(LocalEvent::Key { hid: keymap::HID_CAPS_LOCK, down: false });
                     return if swallow { null_mut() } else { ev };
                 }
-                hid.and_then(|hid| {
-                    let mask = modifier_device_mask(hid)?;
-                    Some(LocalEvent::Key { hid, down: CGEventGetFlags(ev) & mask != 0 })
-                })
+                hid.and_then(|hid| Some(LocalEvent::Key { hid, down: modifier_is_down(hid, CGEventGetFlags(ev))? }))
             }
             _ => None,
         };
@@ -328,14 +330,27 @@ fn modifier_device_mask(hid: u16) -> Option<u64> {
     })
 }
 
-fn set_modifier(mods: &AtomicU64, hid: u16, down: bool) {
-    let Some(side) = modifier_device_mask(hid) else { return };
-    let generic = match hid {
+/// Flag bit shared by the left and right key of each modifier.
+fn modifier_shared_mask(hid: u16) -> u64 {
+    match hid {
         0xE0 | 0xE4 => 0x0004_0000, // control
         0xE1 | 0xE5 => 0x0002_0000, // shift
         0xE2 | 0xE6 => 0x0008_0000, // option
         _ => 0x0010_0000, // command
-    };
+    }
+}
+
+/// Whether a change of modifier flags is a press. Some third-party and remapped keyboards set
+/// only the shared bit, never the one that tells left from right.
+fn modifier_is_down(hid: u16, flags: u64) -> Option<bool> {
+    let side = modifier_device_mask(hid)?;
+    let either = side | modifier_device_mask(hid ^ 4)?;
+    Some(flags & modifier_shared_mask(hid) != 0 && (flags & side != 0 || flags & either == 0))
+}
+
+fn set_modifier(mods: &AtomicU64, hid: u16, down: bool) {
+    let Some(side) = modifier_device_mask(hid) else { return };
+    let generic = modifier_shared_mask(hid);
     let mut flags = mods.load(Ordering::Relaxed);
     if down {
         flags |= side | generic;
@@ -379,21 +394,38 @@ fn is_ucu_desktop(vendor: u32, model: u32) -> bool {
     vendor == UCU && model == UCU
 }
 
+type DisplayQuery = unsafe extern "C" fn(u32, *mut u32, *mut u32) -> i32;
+
+/// The user's displays that macOS returns for `query`.
+fn user_displays(query: DisplayQuery) -> Vec<u32> {
+    let mut ids = [0u32; 16];
+    let mut n = 0u32;
+    if unsafe { query(16, ids.as_mut_ptr(), &mut n) } != 0 {
+        return Vec::new();
+    }
+    ids[..n as usize].iter().copied().filter(|&id| !is_agent_display(id)).collect()
+}
+
 /// User displays shared by the panel, input routing and the screens we advertise.
 pub fn display_list() -> Vec<(u32, Rect, bool)> {
-    unsafe {
-        let mut ids = [0u32; 16];
-        let mut n = 0u32;
-        CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut n);
-        ids[..n as usize]
-            .iter()
-            .filter(|&&id| !is_agent_display(id))
-            .map(|&id| {
-                let b = CGDisplayBounds(id);
-                (id, Rect { x: b.origin.x, y: b.origin.y, w: b.size.width, h: b.size.height }, CGDisplayIsMain(id) != 0)
-            })
-            .collect()
+    let mut ids = user_displays(CGGetActiveDisplayList);
+    if ids.is_empty() {
+        // Sleeping displays aren't active, but they are still online and keep their place.
+        ids = user_displays(CGGetOnlineDisplayList);
+        ids.retain(|&id| unsafe { CGDisplayMirrorsDisplay(id) } == 0);
     }
+    ids.into_iter()
+        .map(|id| unsafe {
+            let b = CGDisplayBounds(id);
+            (id, Rect { x: b.origin.x, y: b.origin.y, w: b.size.width, h: b.size.height }, CGDisplayIsMain(id) != 0)
+        })
+        .filter(|(_, r, _)| r.w >= 1.0 && r.h >= 1.0)
+        .collect()
+}
+
+/// No screen is on to show a pointer. Agent desktops don't count: nobody can see them.
+pub fn displays_asleep() -> bool {
+    user_displays(CGGetActiveDisplayList).into_iter().all(|id| unsafe { CGDisplayIsAsleep(id) } != 0)
 }
 
 /// Move a display in the arrangement, like dragging it in System Settings → Displays.
@@ -451,12 +483,14 @@ pub fn grab_end(x: f64, y: f64) {
 }
 
 unsafe fn post(e: Ref) {
-    unsafe {
+    // Every CGEventPost autoreleases an object (about 0.5 KB). The threads that inject have no
+    // pool of their own, so without this one they'd pile up for as long as the service runs.
+    autoreleasepool(|_| unsafe {
         CGEventSetFlags(e, LOCAL_MODS.load(Ordering::Relaxed) | RECEIVED_MODS.load(Ordering::Relaxed));
         CGEventSetIntegerValueField(e, F_USER_DATA, MAGIC);
         CGEventPost(HID_TAP, e);
         CFRelease(e);
-    }
+    })
 }
 
 pub fn inject_move(x: f64, y: f64, dx: f64, dy: f64) -> bool {
@@ -582,6 +616,19 @@ mod tests {
         assert!(!escape_chord(0x35, modifier_flags(&[0xE0])));
         assert!(!escape_chord(0x35, modifier_flags(&[0xE2])));
         assert!(!escape_chord(0x00, modifier_flags(&[0xE0, 0xE2])));
+    }
+
+    #[test]
+    fn modifier_presses_are_recognized_with_or_without_left_and_right_flags() {
+        const CONTROL: u64 = 0x0004_0000;
+        let (left, right) = (0xE0, 0xE4);
+        assert_eq!(modifier_is_down(left, CONTROL | 0x0001), Some(true));
+        assert_eq!(modifier_is_down(left, CONTROL | 0x2000), Some(false), "only the right one is still held");
+        assert_eq!(modifier_is_down(right, CONTROL | 0x2000), Some(true));
+        assert_eq!(modifier_is_down(left, CONTROL), Some(true), "a keyboard that sets only the shared flag");
+        assert_eq!(modifier_is_down(left, 0x0002_0000), Some(false), "shift is still held");
+        assert_eq!(modifier_is_down(right, 0), Some(false));
+        assert_eq!(modifier_is_down(0x04, CONTROL), None);
     }
 
     #[test]

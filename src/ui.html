@@ -23,6 +23,13 @@
       --peer-a: #fafafa; --peer-b: #cfcfd4; --peer-text: #0d0d0f; --sheet: rgba(36,36,40,.94);
     }
   }
+  /* Acrylic alone is too pale to read against, so Windows gets a nearly solid background. */
+  [data-os=windows] { --card: rgba(255,255,255,.78); --edge: rgba(0,0,0,.09);
+    background: rgba(238,240,245,.92); box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
+  @media (prefers-color-scheme: dark) {
+    [data-os=windows] { --card: rgba(255,255,255,.07); --edge: rgba(255,255,255,.09);
+      background: rgba(28,28,32,.92); box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); }
+  }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: transparent; color: var(--text); overflow: hidden;
     font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
@@ -856,7 +863,8 @@
 
   // Shown again (kept hidden in between): refresh and replay the entrance.
   window.reopen = s => {
-    $('panel').classList.remove('in');
+    // Windows can draw the panel before this runs, so fading in again would flicker.
+    if (s.os !== 'windows') $('panel').classList.remove('in');
     $('studioClosed').hidden = true;
     if (!studio.hidden && !studioPaused) selectCard(studioIndex + 1);
     pairing(false);

@@ -140,20 +140,32 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
         let down = matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let ext = info.flags & LLKHF_EXTENDED_BIT != 0;
-        let sc = info.scanCode as u16;
-        let hid = match info.vkCode as u16 {
-            VK_PAUSE => Some(keymap::HID_PAUSE),
-            VK_RSHIFT => Some(0xE5),
-            // "Fake shift" the keyboard sends around navigation keys when NumLock is on.
-            _ if sc == 0x2A && ext => None,
-            _ if sc == 0 => None,
-            _ => keymap::hid_from_win(if ext { 0xE000 | sc } else { sc }),
-        };
-        let swallow = match hid {
+        let swallow = match hid_from_hook(info.vkCode as u16, info.scanCode as u16, ext) {
             Some(hid) => core().on_local_input(LocalEvent::Key { hid, down }),
             None => core().forwards_input(true),
         };
         if swallow { 1 } else { CallNextHookEx(null_mut(), code, wparam, lparam) }
+    }
+}
+
+fn hid_from_hook(vk: u16, sc: u16, ext: bool) -> Option<u16> {
+    match vk {
+        // Left Ctrl that Windows adds around AltGr, which is a key of its own on many layouts.
+        VK_LCONTROL if sc == 0x21D => None,
+        // "Fake shift" the keyboard sends around navigation keys when NumLock is on.
+        _ if sc == 0x2A && ext => None,
+        VK_PAUSE => Some(keymap::HID_PAUSE),
+        // Input methods and remapping tools can release a modifier without a scan code.
+        VK_LCONTROL => Some(0xE0),
+        VK_LSHIFT => Some(0xE1),
+        VK_LMENU => Some(0xE2),
+        VK_LWIN => Some(0xE3),
+        VK_RCONTROL => Some(0xE4),
+        VK_RSHIFT => Some(0xE5),
+        VK_RMENU => Some(0xE6),
+        VK_RWIN => Some(0xE7),
+        _ if sc == 0 => None,
+        _ => keymap::hid_from_win(if ext { 0xE000 | sc } else { sc }),
     }
 }
 
@@ -185,6 +197,11 @@ pub fn displays() -> Vec<Rect> {
         EnumDisplayMonitors(null_mut(), null(), Some(each), &mut out as *mut _ as LPARAM);
     }
     out
+}
+
+/// Only macOS is known to stop reporting its screens while they're off.
+pub fn displays_asleep() -> bool {
+    false
 }
 
 pub fn cursor_position() -> (f64, f64) {
@@ -236,7 +253,10 @@ fn hide_cursor() {
         let module = GetModuleHandleW(null());
         for id in CURSOR_IDS {
             let c = CreateCursor(module, 0, 0, 32, 32, and_mask.as_ptr().cast(), xor_mask.as_ptr().cast());
-            SetSystemCursor(c, id);
+            // Windows takes over the cursor only if this succeeds.
+            if !c.is_null() && SetSystemCursor(c, id) == 0 {
+                DestroyCursor(c);
+            }
         }
     }
 }
@@ -318,7 +338,9 @@ pub fn inject_key(hid: u16, down: bool) {
         let ext = if sc & 0xFF00 == 0xE000 { KEYEVENTF_EXTENDEDKEY } else { 0 };
         KEYBDINPUT { wVk: 0, wScan: sc & 0xFF, dwFlags: KEYEVENTF_SCANCODE | ext | up, time: 0, dwExtraInfo: MAGIC_INFO }
     };
-    send(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }]);
+    if !send(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }]) && !down && keymap::is_modifier(hid) {
+        log::warn!("Windows refused to release modifier {hid:#x}; it may stay held until it's pressed again");
+    }
 }
 
 /// How long ago (ms) this computer's own keyboard or mouse was last used.
@@ -336,4 +358,22 @@ pub fn idle_ms() -> u64 {
 pub fn reveal(path: &std::path::Path) {
     use std::os::windows::process::CommandExt;
     let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modifiers_are_recognized_without_a_scan_code_but_not_the_ones_windows_makes_up() {
+        assert_eq!(hid_from_hook(VK_LCONTROL, 0x1D, false), Some(0xE0));
+        assert_eq!(hid_from_hook(VK_LCONTROL, 0, false), Some(0xE0));
+        assert_eq!(hid_from_hook(VK_RWIN, 0, true), Some(0xE7));
+        assert_eq!(hid_from_hook(VK_RSHIFT, 0x36, true), Some(0xE5));
+        assert_eq!(hid_from_hook(VK_LCONTROL, 0x21D, false), None, "added around AltGr");
+        assert_eq!(hid_from_hook(VK_RMENU, 0x38, true), Some(0xE6), "AltGr itself");
+        assert_eq!(hid_from_hook(VK_LSHIFT, 0x2A, true), None, "fake shift");
+        assert_eq!(hid_from_hook(0x41, 0x1E, false), Some(0x04));
+        assert_eq!(hid_from_hook(0x41, 0, false), None);
+    }
 }

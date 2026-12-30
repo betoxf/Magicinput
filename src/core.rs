@@ -335,7 +335,10 @@ impl Core {
                     if st.local_keys.contains(&hid) {
                         return false;
                     }
-                    st.forwarded_keys.insert(hid);
+                    // Windows repeats a held modifier, which a Mac would take for more presses.
+                    if !st.forwarded_keys.insert(hid) && keymap::is_modifier(hid) {
+                        return true;
+                    }
                 } else if !st.forwarded_keys.remove(&hid) {
                     return false;
                 }
@@ -580,16 +583,22 @@ impl Core {
             Msg::ReturnInputs if st.pins.ticket.is_some() => self.send_inputs(&mut st, Inputs::default()),
             Msg::Enter { .. } | Msg::Leave { .. } | Msg::Focus if st.pins.active() => {}
             Msg::Enter { ratio, side: their_side } => {
-                if Instant::now() < st.recovery_until {
+                if mode == REMOTE {
+                    // Both pushed at once; let theirs win and give ours back.
+                    self.release_forwarded(&mut st);
+                    self.come_home(&mut st, 0.5);
+                }
+                // With the screens off, their pointer would be lost here: send it straight back.
+                let asleep = platform::displays_asleep();
+                if asleep || Instant::now() < st.recovery_until {
+                    if asleep {
+                        info!("The displays are asleep: sending the pointer back");
+                    }
                     st.send(Msg::Leave { ratio, edge: false });
                     return;
                 }
                 st.clipboard_generation += 1;
                 st.blocked_since = None;
-                if mode == REMOTE {
-                    // Both pushed at once; let theirs win and give ours back.
-                    self.come_home(&mut st, 0.5);
-                }
                 // Leaving their right edge means arriving at our left edge.
                 let side = their_side.opposite();
                 st.active_side = side;
@@ -965,11 +974,15 @@ impl Core {
 
     /// Stop sending our keyboard to the other computer (releasing any keys held there).
     fn keyboard_home(&self, st: &mut State) {
-        for h in std::mem::take(&mut st.forwarded_keys) {
-            st.send(Msg::Key { hid: h, down: false });
-        }
+        self.release_forwarded(st);
         st.keys_to_peer = false;
         info!("Keyboard back on this computer");
+    }
+
+    fn release_forwarded(&self, st: &mut State) {
+        for hid in modifiers_last(std::mem::take(&mut st.forwarded_keys)) {
+            st.send(Msg::Key { hid, down: false });
+        }
     }
 
     fn release_injected(&self, st: &mut State) {
@@ -978,7 +991,7 @@ impl Core {
     }
 
     fn release_keys(&self, st: &mut State) {
-        for hid in std::mem::take(&mut st.injected_keys).into_values() {
+        for hid in modifiers_last(std::mem::take(&mut st.injected_keys).into_values()) {
             platform::inject_key(hid, false);
         }
     }
@@ -992,7 +1005,8 @@ impl Core {
     fn refresh_displays(&self, st: &mut State) {
         if st.displays.is_empty() || st.displays_at.elapsed() > Duration::from_secs(2) {
             let displays = platform::displays();
-            if st.displays != displays {
+            // Without any, the pointer couldn't find the edge that leads back.
+            if !displays.is_empty() && st.displays != displays {
                 st.displays = displays;
                 self.update_placement(st);
             }
@@ -1097,6 +1111,13 @@ fn key_here(hid: u16, swap_ctrl_cmd: bool, peer_os: Option<Os>) -> u16 {
         Some(os) if swap_ctrl_cmd && os != Os::current() => keymap::swap_ctrl_gui(hid),
         _ => hid,
     }
+}
+
+/// The order to release held keys in: letting go of Ctrl before C would leave a plain C held.
+fn modifiers_last(keys: impl IntoIterator<Item = u16>) -> Vec<u16> {
+    let mut keys: Vec<u16> = keys.into_iter().collect();
+    keys.sort_by_key(|&hid| keymap::is_modifier(hid));
+    keys
 }
 
 /// Ignore a single refused move during a focus change. A target that keeps
@@ -1544,6 +1565,81 @@ mod tests {
         cfg.code = crate::config::new_code();
         core.reload(cfg);
         assert!(core.status().last_peer.is_none());
+    }
+
+    #[test]
+    fn a_held_modifier_is_sent_once_while_other_keys_repeat() {
+        let (core, rx) = forwarding();
+        for hid in [0xE0, 4] {
+            for down in [true, true, true, false] {
+                assert!(core.on_local_input(LocalEvent::Key { hid, down }));
+            }
+        }
+        let sent: Vec<Msg> = rx.try_iter().collect();
+        let key = |hid, down| Msg::Key { hid, down };
+        assert_eq!(sent, [key(0xE0, true), key(0xE0, false), key(4, true), key(4, true), key(4, true), key(4, false)]);
+    }
+
+    #[test]
+    fn sleeping_displays_send_the_pointer_back_and_never_trap_it() {
+        let (pc, mac) = (connected(true), connected(true));
+        for core in [&pc.0, &mac.0] {
+            core.cfg.write().unwrap().clipboard = false;
+        }
+        let cross = || {
+            pc.0.st.lock().unwrap().last_switch = Instant::now() - Duration::from_secs(1);
+            nearly_across(&pc.0);
+            assert!(pc.0.on_local_input(LocalEvent::Move { x: 799.0, y: 300.0, dx: 60.0, dy: 0.0 }));
+        };
+        cross();
+        platform::sleep_displays(true);
+        relay(&pc, &mac);
+        assert!(!mac.0.status().controlled);
+        relay(&mac, &pc);
+        assert!(!pc.0.status().controlling);
+        assert!(!pc.0.on_local_input(LocalEvent::Key { hid: 4, down: true }), "back to normal");
+        assert!(pc.1.is_empty() && mac.1.is_empty(), "the Mac's keyboard stays, too");
+
+        // The displays go to sleep while the pointer is already there.
+        platform::sleep_displays(false);
+        cross();
+        relay(&pc, &mac);
+        assert!(mac.0.status().controlled);
+        platform::sleep_displays(true);
+        mac.0.st.lock().unwrap().displays_at = Instant::now() - Duration::from_secs(5);
+        push_back(&pc, &mac);
+    }
+
+    #[test]
+    fn held_keys_are_released_before_their_modifiers() {
+        let keys = [0xE0, 4, 0xE3, 5, 0xE1, 6];
+        // Forwarded from here: both computers crossed at once, and the other one wins.
+        let (core, rx) = forwarding();
+        for hid in keys {
+            core.on_local_input(LocalEvent::Key { hid, down: true });
+        }
+        assert_eq!(rx.try_iter().count(), keys.len());
+        core.apply(Msg::Enter { ratio: 0.5, side: Side::Right });
+        let sent: Vec<u16> = rx.try_iter().map(|m| match m {
+            Msg::Key { hid, down: false } => hid,
+            m => panic!("unexpected {m:?}"),
+        }).collect();
+        assert_eq!(sent.len(), keys.len());
+        assert!(sent.is_sorted_by_key(|&h| keymap::is_modifier(h)), "{sent:x?}");
+
+        // Typed here by the other computer.
+        platform::events();
+        for hid in keys {
+            core.apply(Msg::Key { hid, down: true });
+        }
+        platform::events();
+        core.apply(Msg::Leave { ratio: 0.5, edge: false });
+        let released: Vec<u16> = platform::events().into_iter().map(|e| match e {
+            LocalEvent::Key { hid, down: false } => hid,
+            e => panic!("unexpected {e:?}"),
+        }).collect();
+        assert_eq!(released.len(), keys.len());
+        assert!(released.is_sorted_by_key(|&h| keymap::is_modifier(h)), "{released:x?}");
     }
 
     #[test]
