@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use objc2::rc::autoreleasepool;
+
 use super::{MAGIC, core};
 use crate::core::LocalEvent;
 use crate::geom::Rect;
@@ -451,12 +453,14 @@ pub fn grab_end(x: f64, y: f64) {
 }
 
 unsafe fn post(e: Ref) {
-    unsafe {
+    // Every CGEventPost autoreleases an object (about 0.5 KB). The threads that inject have no
+    // pool of their own, so without this one they'd pile up for as long as the service runs.
+    autoreleasepool(|_| unsafe {
         CGEventSetFlags(e, LOCAL_MODS.load(Ordering::Relaxed) | RECEIVED_MODS.load(Ordering::Relaxed));
         CGEventSetIntegerValueField(e, F_USER_DATA, MAGIC);
         CGEventPost(HID_TAP, e);
         CFRelease(e);
-    }
+    })
 }
 
 pub fn inject_move(x: f64, y: f64, dx: f64, dy: f64) -> bool {
