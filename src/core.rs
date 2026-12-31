@@ -445,7 +445,7 @@ impl Core {
                         st.local_buttons.clear();
                         st.keys_to_peer = false;
                         st.keyboard_claimed = false;
-                        self.release_injected(&mut st);
+                        self.release_injected_deferred(&mut st);
                         st.active_side = side;
                         st.shake = Shake::default();
                         st.last_switch = Instant::now();
@@ -479,7 +479,7 @@ impl Core {
                 if take_over {
                     self.refresh_displays(&mut st);
                     let ratio = geom::ratio_on_side(&st.displays, st.cur.0, st.cur.1, st.active_side);
-                    self.release_injected(&mut st);
+                    self.release_injected_deferred(&mut st);
                     self.mode.store(LOCAL, Ordering::SeqCst);
                     st.last_switch = Instant::now();
                     st.local_motion = 0.0;
@@ -919,7 +919,7 @@ impl Core {
             }
             CONTROLLED => {
                 self.mode.store(LOCAL, Ordering::SeqCst);
-                self.release_injected(st);
+                self.release_injected_deferred(st);
                 st.last_switch = Instant::now();
             }
             _ if st.keys_to_peer => {
@@ -988,6 +988,13 @@ impl Core {
     fn release_injected(&self, st: &mut State) {
         self.release_keys(st);
         self.release_buttons(st);
+    }
+
+    /// Offload OS injection cleanup when called from a low-level input hook (Windows).
+    fn release_injected_deferred(&self, st: &mut State) {
+        let keys = modifiers_last(std::mem::take(&mut st.injected_keys).into_values());
+        let buttons: Vec<Button> = std::mem::take(&mut st.injected_buttons).into_iter().collect();
+        platform::defer_release(keys, buttons, st.cur);
     }
 
     fn release_keys(&self, st: &mut State) {
@@ -1651,5 +1658,25 @@ mod tests {
         let (core, rx) = connected(true);
         core.on_local_input(LocalEvent::Button { button: Button::Left, down: true });
         assert!(rx.try_recv().is_err(), "each keyboard stays on its own computer");
+    }
+
+    #[test]
+    fn deferred_release_releases_keys_before_modifiers_and_buttons() {
+        let (core, _rx) = connected(true);
+        platform::events();
+        {
+            let mut st = core.st.lock().unwrap();
+            st.injected_keys.insert(0xE0, 0xE0);
+            st.injected_keys.insert(0x04, 0x04);
+            st.injected_buttons.insert(Button::Left);
+            core.release_injected_deferred(&mut st);
+            assert!(st.injected_keys.is_empty());
+            assert!(st.injected_buttons.is_empty());
+        }
+        let events = platform::events();
+        assert_eq!(events.len(), 3);
+        assert!(matches!(events[0], LocalEvent::Key { hid: 0x04, down: false }));
+        assert!(matches!(events[1], LocalEvent::Key { hid: 0xE0, down: false }));
+        assert!(matches!(events[2], LocalEvent::Button { button: Button::Left, down: false }));
     }
 }

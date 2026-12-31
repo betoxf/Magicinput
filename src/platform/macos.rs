@@ -7,7 +7,7 @@ pub mod clipboard;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use objc2::rc::autoreleasepool;
@@ -138,7 +138,7 @@ const PX_PER_NOTCH: f64 = 40.0;
 
 static TAP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static SOURCE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
-static HIDDEN: AtomicBool = AtomicBool::new(false);
+static CURSOR_HIDDEN: Mutex<bool> = Mutex::new(false);
 
 // A pinned mouse must see the target keyboard's modifiers (e.g. Command-click).
 // Keep forwarded modifiers off this Mac's local clicks when only the keyboard is pinned.
@@ -204,7 +204,7 @@ pub fn run_capture() -> Result<(), String> {
 }
 
 pub fn cleanup() {
-    if HIDDEN.load(Ordering::SeqCst) {
+    if *CURSOR_HIDDEN.lock().unwrap() {
         let p = cursor_pos();
         grab_end(p.x, p.y);
     }
@@ -464,21 +464,34 @@ pub fn warp(x: f64, y: f64) {
 
 /// Freeze and hide our cursor while input goes to the other computer.
 pub fn grab_begin() {
+    let mut hidden = CURSOR_HIDDEN.lock().unwrap();
     unsafe {
         CGAssociateMouseAndMouseCursorPosition(0);
-        if !HIDDEN.swap(true, Ordering::SeqCst) {
+        if !*hidden {
             CGDisplayHideCursor(CGMainDisplayID());
+            *hidden = true;
         }
     }
 }
 
 pub fn grab_end(x: f64, y: f64) {
+    let mut hidden = CURSOR_HIDDEN.lock().unwrap();
     unsafe {
         CGWarpMouseCursorPosition(CGPoint { x, y });
         CGAssociateMouseAndMouseCursorPosition(1);
-        if HIDDEN.swap(false, Ordering::SeqCst) {
+        if *hidden {
             CGDisplayShowCursor(CGMainDisplayID());
+            *hidden = false;
         }
+    }
+}
+
+pub fn defer_release(keys: Vec<u16>, buttons: Vec<Button>, pos: (f64, f64)) {
+    for hid in keys {
+        inject_key(hid, false);
+    }
+    for b in buttons {
+        inject_button(b, false, pos.0, pos.1);
     }
 }
 
