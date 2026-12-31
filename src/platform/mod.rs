@@ -1,6 +1,6 @@
 //! OS-specific input capture and injection. Each backend exposes the same free functions:
 //! `init`, `run_capture`, `cleanup`, `displays`, `displays_asleep`, `warp`, `grab_begin`, `grab_end`,
-//! `inject_move`, `inject_button`, `inject_wheel`, `inject_key`, `idle_ms`, `reveal`.
+//! `inject_move`, `inject_button`, `inject_wheel`, `inject_key`, `defer_release`, `idle_ms`, `reveal`.
 
 use std::sync::OnceLock;
 

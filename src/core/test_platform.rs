@@ -29,6 +29,15 @@ pub fn grab_begin() {}
 pub fn grab_end(_: f64, _: f64) {}
 pub fn warp(_: f64, _: f64) {}
 
+pub fn defer_release(keys: Vec<u16>, buttons: Vec<Button>, pos: (f64, f64)) {
+    for hid in keys {
+        inject_key(hid, false);
+    }
+    for b in buttons {
+        inject_button(b, false, pos.0, pos.1);
+    }
+}
+
 pub fn inject_move(x: f64, y: f64, dx: f64, dy: f64) -> bool {
     EVENTS.with_borrow_mut(|v| v.push(LocalEvent::Move { x, y, dx, dy }));
     true

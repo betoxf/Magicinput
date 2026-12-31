@@ -95,6 +95,7 @@ impl Core {
         st.recovery_until = Instant::now() + RECOVERY_PAUSE;
         self.send_inputs(st, Inputs::default());
         if st.pins.receiving.any() {
+            self.release_injected_deferred(st);
             self.receive_inputs(st, Inputs::default());
             st.send(Msg::ReturnInputs);
         }
