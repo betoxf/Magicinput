@@ -170,6 +170,7 @@ struct State {
     cur: (f64, f64),
     last_switch: Instant,
     recovery_until: Instant,
+    ll_edge_at: Instant,
     shake: Shake,
     blocked_since: Option<Instant>,
     displays: Vec<Rect>,
@@ -253,6 +254,7 @@ impl Core {
                 cur: (0.0, 0.0),
                 last_switch: long_ago,
                 recovery_until: long_ago,
+                ll_edge_at: long_ago,
                 shake: Shake::default(),
                 blocked_since: None,
                 displays: Vec::new(),
@@ -268,6 +270,11 @@ impl Core {
     pub fn is_remote(&self) -> bool {
         let st = self.st.lock().unwrap();
         self.mode.load(Ordering::SeqCst) == REMOTE || st.pins.active() || st.keys_to_peer
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn is_local(&self) -> bool {
+        self.mode.load(Ordering::SeqCst) == LOCAL
     }
 
     /// Unmapped input must follow its own group, too (e.g. media keys vs gestures).
@@ -401,6 +408,9 @@ impl Core {
                         if st.keys_to_peer && st.forwarded_keys.is_empty() && deliberate_motion(&mut st, dx, dy) {
                             self.keyboard_home(&mut st);
                         }
+                        if !st.local_buttons.is_empty() && !platform::any_mouse_button_down() {
+                            st.local_buttons.clear();
+                        }
                         if st.peer.is_none()
                             || !st.local_buttons.is_empty()
                             || Instant::now() < st.recovery_until
@@ -411,6 +421,7 @@ impl Core {
                         }
                         self.refresh_displays(&mut st);
                         let ds = &st.displays;
+                        let clip = platform::cursor_clip();
                         let placement = st.placement;
                         let candidates: &[Side] = match placement.map(|p| p.side).or(st.side) {
                             Some(side) => &[side],
@@ -419,43 +430,35 @@ impl Core {
                         // With an arrangement, only the stretch of edge that touches the other
                         // computer's screen leads there.
                         let touches = |s: Side| placement.is_none_or(|p| p.contains(geom::along(x, y, s)));
-                        let hit = candidates.iter().copied().find(|&s| geom::at_edge(ds, x, y, s) && touches(s));
+                        let hit = candidates
+                            .iter()
+                            .copied()
+                            .find(|&s| geom::at_edge_with_clip(ds, clip, x, y, s) && touches(s));
                         let Some(side) = hit else {
                             st.push = EdgePush::default();
                             return false;
                         };
                         // On Windows the hook may report positions already clamped to the screen, so a
                         // push against the edge can show up as a move of zero.
-                        let (outward, along) = if cfg!(windows) && dx == 0.0 && dy == 0.0 {
+                        let clamped_push = cfg!(windows) && dx == 0.0 && dy == 0.0;
+                        let (outward, along) = if clamped_push {
                             (8.0, 0.0)
                         } else {
                             let k = platform::pointer_scale();
                             across(side, dx / k, dy / k)
                         };
+                        // Preserve raw push progress across clamped ClipCursor edge jitter (e.g. dx=0, dy=1).
+                        if cfg!(windows) && !clamped_push && outward == 0.0 && along.abs() <= 2.0 && st.push.last.is_some() {
+                            return false;
+                        }
+                        if outward > 0.0 && !clamped_push {
+                            st.ll_edge_at = Instant::now();
+                        }
                         let gap = if placement.is_none() && st.side.is_none() { AUTO_GAP } else { EDGE_GAP };
                         if !st.push.moved(outward, along, gap, self.start.elapsed()) {
                             return false;
                         }
-                        let ratio = match placement {
-                            Some(p) => ((geom::along(x, y, side) - p.offset) / p.length).clamp(0.0, 1.0),
-                            None => geom::ratio_on_side(&st.displays, x, y, side),
-                        };
-                        self.mode.store(REMOTE, Ordering::SeqCst);
-                        st.push = EdgePush::default();
-                        st.local_buttons.clear();
-                        st.keys_to_peer = false;
-                        st.keyboard_claimed = false;
-                        self.release_injected(&mut st);
-                        st.active_side = side;
-                        st.shake = Shake::default();
-                        st.last_switch = Instant::now();
-                        // The same peer may already be borrowing held keys via Focus.
-                        // Keep tracking them so their physical key-ups reach it.
-                        platform::grab_begin();
-                        st.send(Msg::Enter { ratio, side });
-                        let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-                        info!("→ controlling {name} (via the {} edge)", format!("{side:?}").to_lowercase());
-                        self.sync_clipboard(&mut st, None);
+                        self.enter_remote(&mut st, x, y, side);
                         return true;
                     }
                     _ => {}
@@ -871,6 +874,91 @@ impl Core {
         if let Some(p) = st.peer.take() {
             warn!("Disconnected from {}", p.name);
         }
+    }
+
+    /// Called from the passive Windows Raw Input listener when a physical mouse moves.
+    /// Catches outward pushes against a game's `ClipCursor` edge even when `WH_MOUSE_LL`
+    /// coordinates stay clamped with small parallel jitter.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn on_raw_edge_push(&self, x: f64, y: f64, dx: f64, dy: f64) -> bool {
+        self.handle_raw_edge_push(x, y, dx, dy, platform::cursor_clip(), Instant::now())
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn handle_raw_edge_push(&self, x: f64, y: f64, dx: f64, dy: f64, clip: Option<Rect>, now: Instant) -> bool {
+        if self.mode.load(Ordering::SeqCst) != LOCAL {
+            return false;
+        }
+        let mut st = self.st.lock().unwrap();
+        if self.mode.load(Ordering::SeqCst) != LOCAL || st.pins.active() {
+            return false;
+        }
+        if !st.local_buttons.is_empty() && !platform::any_mouse_button_down() {
+            st.local_buttons.clear();
+        }
+        if st.peer.is_none()
+            || !st.local_buttons.is_empty()
+            || now < st.recovery_until
+            || now.saturating_duration_since(st.last_switch) < Duration::from_millis(300)
+        {
+            st.push = EdgePush::default();
+            return false;
+        }
+        // Normal desktop WH_MOUSE_LL already saw unclamped outward motion; avoid double-counting.
+        if now.saturating_duration_since(st.ll_edge_at) < Duration::from_millis(50) {
+            return false;
+        }
+        self.refresh_displays(&mut st);
+        let ds = &st.displays;
+        let placement = st.placement;
+        let candidates: &[Side] = match placement.map(|p| p.side).or(st.side) {
+            Some(side) => &[side],
+            None => &[Side::Left, Side::Right],
+        };
+        let touches = |s: Side| placement.is_none_or(|p| p.contains(geom::along(x, y, s)));
+        let Some(side) = candidates
+            .iter()
+            .copied()
+            .find(|&s| geom::at_edge_with_clip(ds, clip, x, y, s) && touches(s))
+        else {
+            st.push = EdgePush::default();
+            return false;
+        };
+        let k = platform::pointer_scale();
+        let (out, along) = across(side, dx / k, dy / k);
+        if out < 0.0 {
+            st.push = EdgePush::default();
+            return false;
+        }
+        let gap = if placement.is_none() && st.side.is_none() { AUTO_GAP } else { EDGE_GAP };
+        if !st.push.moved(out, along, gap, now.saturating_duration_since(self.start)) {
+            return false;
+        }
+        self.enter_remote(&mut st, x, y, side);
+        true
+    }
+
+    fn enter_remote(&self, st: &mut State, x: f64, y: f64, side: Side) {
+        let ratio = match st.placement {
+            Some(p) => ((geom::along(x, y, side) - p.offset) / p.length).clamp(0.0, 1.0),
+            None => geom::ratio_on_side(&st.displays, x, y, side),
+        };
+        self.mode.store(REMOTE, Ordering::SeqCst);
+        st.push = EdgePush::default();
+        st.local_buttons.clear();
+        st.keys_to_peer = false;
+        st.keyboard_claimed = false;
+        self.release_injected(st);
+        st.active_side = side;
+        st.shake = Shake::default();
+        st.last_switch = Instant::now();
+        // The same peer may already be borrowing held keys via Focus.
+        // Keep tracking them so their physical key-ups reach it.
+        platform::grab_begin();
+        st.send(Msg::Enter { ratio, side });
+        let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+        info!("→ controlling {name} (via the {} edge)", format!("{side:?}").to_lowercase());
+        self.sync_clipboard(st, None);
     }
 
     /// Controller side: stop forwarding and put the cursor back at our edge.
@@ -1651,5 +1739,58 @@ mod tests {
         let (core, rx) = connected(true);
         core.on_local_input(LocalEvent::Button { button: Button::Left, down: true });
         assert!(rx.try_recv().is_err(), "each keyboard stays on its own computer");
+    }
+
+    #[test]
+    fn raw_edge_push_crosses_clipped_and_inset_edges_via_edge_push() {
+        let (core, rx) = connected(true);
+        core.cfg.write().unwrap().clipboard = false;
+        core.st.lock().unwrap().side = Some(Side::Left);
+        let t0 = Instant::now();
+        assert!(!core.handle_raw_edge_push(0.0, 300.0, -10.0, 2.0, None, t0));
+        assert_eq!(core.st.lock().unwrap().push.distance, 0.0);
+        assert!(!core.handle_raw_edge_push(0.0, 300.0, -30.0, 2.0, None, t0 + Duration::from_millis(16)));
+        assert_eq!(core.st.lock().unwrap().push.distance, 29.0);
+        assert!(core.handle_raw_edge_push(0.0, 300.0, -20.0, 2.0, None, t0 + Duration::from_millis(32)));
+        assert_eq!(core.mode.load(Ordering::SeqCst), REMOTE);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Enter { side: Side::Left, .. })));
+
+        let (inset_core, irx) = connected(true);
+        inset_core.cfg.write().unwrap().clipboard = false;
+        inset_core.st.lock().unwrap().side = Some(Side::Left);
+        let clip = Some(Rect { x: 1.0, y: 1.0, w: 798.0, h: 598.0 });
+        assert!(!inset_core.handle_raw_edge_push(1.0, 300.0, -20.0, 2.0, clip, t0));
+        assert!(!inset_core.handle_raw_edge_push(1.0, 300.0, -25.0, 2.0, clip, t0 + Duration::from_millis(16)));
+        assert!(inset_core.handle_raw_edge_push(1.0, 300.0, -25.0, 2.0, clip, t0 + Duration::from_millis(32)));
+        assert_eq!(inset_core.mode.load(Ordering::SeqCst), REMOTE);
+        assert!(matches!(irx.try_recv(), Ok(Msg::Enter { side: Side::Left, .. })));
+    }
+
+    #[test]
+    fn raw_edge_push_respects_camera_lock_scrollbar_hook_dedup_and_pins() {
+        let (core, _rx) = connected(true);
+        core.cfg.write().unwrap().clipboard = false;
+        core.st.lock().unwrap().side = Some(Side::Right);
+        let clip = Some(Rect { x: 1.0, y: 1.0, w: 798.0, h: 598.0 });
+        let t0 = Instant::now();
+        // Center-locked 3D camera movement and vertical scrollbar sliding must never cross.
+        assert!(!core.handle_raw_edge_push(400.0, 300.0, 500.0, 0.0, clip, t0));
+        for i in 1..=20 {
+            assert!(!core.handle_raw_edge_push(798.0, 300.0, 1.0, 20.0, clip, t0 + Duration::from_millis(i * 16)));
+        }
+        assert_eq!(core.mode.load(Ordering::SeqCst), LOCAL);
+        assert_eq!(core.st.lock().unwrap().push.distance, 0.0);
+
+        // Recent unclamped WH_MOUSE_LL outward motion prevents double-counting.
+        core.st.lock().unwrap().ll_edge_at = t0;
+        assert!(!core.handle_raw_edge_push(799.0, 300.0, 80.0, 0.0, None, t0));
+        assert_eq!(core.st.lock().unwrap().push.distance, 0.0);
+
+        // Active pinning blocks raw edge pushes too.
+        core.st.lock().unwrap().ll_edge_at = t0 - Duration::from_secs(1);
+        core.st.lock().unwrap().pins.sending = Inputs { pointer: true, keyboard: false };
+        assert!(!core.handle_raw_edge_push(799.0, 300.0, 80.0, 0.0, None, t0));
+        assert!(!core.handle_raw_edge_push(799.0, 300.0, 80.0, 0.0, None, t0 + Duration::from_millis(16)));
+        assert_eq!(core.mode.load(Ordering::SeqCst), LOCAL);
     }
 }

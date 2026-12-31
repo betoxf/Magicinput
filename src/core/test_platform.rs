@@ -21,6 +21,8 @@ pub fn events() -> Vec<LocalEvent> {
 
 pub fn cursor_position() -> (f64, f64) { (125.0, 250.0) }
 pub fn pointer_scale() -> f64 { 1.0 }
+pub fn cursor_clip() -> Option<Rect> { None }
+pub fn any_mouse_button_down() -> bool { true }
 pub fn displays() -> Vec<Rect> {
     if displays_asleep() { vec![] } else { vec![Rect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }] }
 }
