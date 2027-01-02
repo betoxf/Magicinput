@@ -128,6 +128,7 @@ const F_BUTTON_NUMBER: u32 = 3;
 const F_DELTA_X: u32 = 4;
 const F_DELTA_Y: u32 = 5;
 const F_KEYCODE: u32 = 9;
+const F_SOURCE_PID: u32 = 41; // 0 for real devices
 const F_USER_DATA: u32 = 42;
 const F_SCROLL_POINT_Y: u32 = 96;
 const F_SCROLL_POINT_X: u32 = 97;
@@ -273,6 +274,7 @@ extern "C" fn tap_callback(_proxy: Ref, ty: u32, ev: Ref, _refcon: Ref) -> Ref {
             _ => None,
         };
         let swallow = match local {
+            Some(e) if !matches!(e, LocalEvent::Key { .. }) && CGEventGetIntegerValueField(ev, F_SOURCE_PID) != 0 => core.on_program_mouse(e),
             Some(e) => core.on_local_input(e),
             None => core.forwards_input(matches!(ty, KEY_DOWN | KEY_UP | FLAGS_CHANGED | SYSTEM_DEFINED)),
         };

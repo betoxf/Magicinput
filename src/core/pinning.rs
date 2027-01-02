@@ -47,7 +47,7 @@ impl Core {
         st.clipboard_generation += 1;
         st.keyboard_claimed = false;
         st.keys_to_peer = false;
-        st.local_motion = 0.0;
+        st.local_motion = (0.0, 0.0);
         st.push = EdgePush::default();
     }
 

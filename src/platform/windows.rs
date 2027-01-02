@@ -122,6 +122,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             _ => None,
         };
         let swallow = match ev {
+            Some(e) if info.flags & LLMHF_INJECTED != 0 => core().on_program_mouse(e),
             Some(e) => core().on_local_input(e),
             None => core().forwards_input(false),
         };

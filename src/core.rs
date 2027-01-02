@@ -37,9 +37,12 @@ const MAX_CLIPBOARD: usize = 60_000;
 const LATE_MS: f64 = 12.0;
 /// Spend at most about one 60 Hz frame smoothing a backlog, including timer overshoot.
 const REPLAY_BUDGET: Duration = Duration::from_millis(16);
-/// Movement (points) of this computer's own mouse, within half a second, that takes control
-/// back while the other computer is driving it (and brings this computer's keyboard back).
+/// How far (points) this computer's own mouse has to get within half a second to take control
+/// back while the other computer is driving it (and bring this computer's keyboard back).
 const TAKE_OVER_MOTION: f64 = 24.0;
+/// The most a single event counts for. Windows measures a move against the pointer, which the
+/// other computer may be moving at that moment, so a tremble can read as a leap.
+const TAKE_OVER_STEP: f64 = 8.0;
 /// Screens sit this far apart (points): the pointer has to travel the gap after touching the
 /// edge. A normal move crosses it within a frame or two; just reaching the edge doesn't.
 const EDGE_GAP: f64 = 40.0;
@@ -158,7 +161,7 @@ struct State {
     /// How far into the gap the pointer is, whichever computer's pointer it is.
     push: EdgePush,
     /// Own-mouse movement while being controlled (see `TAKE_OVER_MOTION`).
-    local_motion: f64,
+    local_motion: (f64, f64),
     local_motion_at: Instant,
     local_buttons: HashSet<Button>,
     // A press stays with the computer that received it, even when routing changes.
@@ -252,7 +255,7 @@ impl Core {
                 side: None,
                 active_side: Side::Right,
                 push: EdgePush::default(),
-                local_motion: 0.0,
+                local_motion: (0.0, 0.0),
                 local_motion_at: long_ago,
                 local_buttons: HashSet::new(),
                 local_keys: HashSet::new(),
@@ -496,7 +499,7 @@ impl Core {
                     self.release_injected(&mut st);
                     self.mode.store(LOCAL, Ordering::SeqCst);
                     st.last_switch = Instant::now();
-                    st.local_motion = 0.0;
+                    st.local_motion = (0.0, 0.0);
                     st.send(Msg::Leave { ratio, edge: false });
                     // Clicking here (not just moving the mouse) also brings the other computer's
                     // keyboard here.
@@ -513,6 +516,18 @@ impl Core {
                 false
             }
         }
+    }
+
+    /// Mouse input that another program made. It isn't someone wanting this computer back, so
+    /// while the other one is in control it only moves the pointer.
+    pub fn on_program_mouse(&self, ev: LocalEvent) -> bool {
+        if self.mode.load(Ordering::SeqCst) != CONTROLLED {
+            return self.on_local_input(ev);
+        }
+        if let LocalEvent::Move { x, y, .. } = ev {
+            self.st.lock().unwrap().cur = (x, y);
+        }
+        false
     }
 
     /// The other computer sent something, even if only a ping.
@@ -628,7 +643,7 @@ impl Core {
                 st.last_switch = Instant::now();
                 st.push = EdgePush::default();
                 st.local_buttons.clear();
-                st.local_motion = 0.0;
+                st.local_motion = (0.0, 0.0);
                 if st.keys_to_peer {
                     self.keyboard_home(&mut st);
                 }
@@ -725,7 +740,7 @@ impl Core {
             Msg::Focus if mode == LOCAL && !st.keys_to_peer && !self.paused() && Instant::now() >= st.recovery_until => {
                 self.release_injected(&mut st);
                 st.keyboard_claimed = false;
-                st.local_motion = 0.0;
+                st.local_motion = (0.0, 0.0);
                 st.keys_to_peer = self.cfg.read().unwrap().keyboard_follows_click;
                 if st.keys_to_peer {
                     let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
@@ -1232,14 +1247,17 @@ fn blocked_motion(since: &mut Option<Instant>, moved: bool, now: Instant) -> boo
 }
 
 /// This computer's own mouse moved on purpose (`TAKE_OVER_MOTION` within half a second), not
-/// just a twitch.
+/// just a twitch. What counts is how far it got: a trembling sensor goes nowhere.
 fn deliberate_motion(st: &mut State, dx: f64, dy: f64) -> bool {
     if st.local_motion_at.elapsed() > Duration::from_millis(500) {
-        st.local_motion = 0.0;
+        st.local_motion = (0.0, 0.0);
+        st.local_motion_at = Instant::now();
     }
-    st.local_motion += dx.abs() + dy.abs();
-    st.local_motion_at = Instant::now();
-    st.local_motion > TAKE_OVER_MOTION
+    let k = platform::pointer_scale();
+    let step = |d: f64| (d / k).clamp(-TAKE_OVER_STEP, TAKE_OVER_STEP);
+    st.local_motion.0 += step(dx);
+    st.local_motion.1 += step(dy);
+    st.local_motion.0.hypot(st.local_motion.1) > TAKE_OVER_MOTION
 }
 
 #[cfg(test)]
@@ -1310,6 +1328,36 @@ mod tests {
         assert!(!pc.paused());
         nearly_across(&mac);
         assert!(mac.on_local_input(out));
+    }
+
+    #[test]
+    fn only_a_hand_on_this_computers_mouse_takes_control_back() {
+        let (core, rx) = connected(true);
+        core.cfg.write().unwrap().clipboard = false;
+        core.on_remote(Msg::Enter { ratio: 0.5, side: Side::Right });
+        let moved = |dx: f64| core.on_local_input(LocalEvent::Move { x: 400.0, y: 300.0, dx, dy: 0.0 });
+        for i in 0..400 {
+            moved(if i % 2 == 0 { 1.0 } else { -1.0 });
+        }
+        assert!(core.status().controlled, "a sensor that trembles");
+        // Windows measures it against a pointer that the other computer is moving, too.
+        core.st.lock().unwrap().local_motion_at -= Duration::from_secs(1);
+        moved(300.0);
+        assert!(core.status().controlled, "one odd reading");
+        for down in [true, false] {
+            assert!(!core.on_program_mouse(LocalEvent::Button { button: Button::Left, down }));
+        }
+        for _ in 0..50 {
+            assert!(!core.on_program_mouse(LocalEvent::Move { x: 90.0, y: 80.0, dx: 20.0, dy: 0.0 }));
+        }
+        assert!(core.status().controlled, "another program");
+        assert_eq!(core.st.lock().unwrap().cur, (90.0, 80.0));
+        core.st.lock().unwrap().local_motion_at -= Duration::from_secs(1);
+        for _ in 0..10 {
+            moved(5.0);
+        }
+        assert!(!core.status().controlled);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Leave { .. })));
     }
 
     #[test]
@@ -1672,12 +1720,16 @@ mod tests {
         for down in [true, true, false, true] {
             assert!(!mac.0.on_local_input(key(down)), "types here");
         }
-        assert!(!mac.0.on_local_input(own_mouse(300.0)));
+        for _ in 0..5 {
+            assert!(!mac.0.on_local_input(own_mouse(300.0)));
+        }
         assert!(mac.1.is_empty() && mac.0.status().controlled, "a palm on the trackpad while holding a key");
         assert!(!mac.0.on_local_input(key(false)));
 
         // Using this computer's own mouse still takes control back, and its keyboard stays.
-        assert!(!mac.0.on_local_input(own_mouse(400.0)));
+        for i in 1..5 {
+            assert!(!mac.0.on_local_input(own_mouse(300.0 + 100.0 * f64::from(i))));
+        }
         relay(&mac, &pc);
         assert!(!pc.0.status().controlling && !mac.0.status().controlled);
         relay(&pc, &mac);
