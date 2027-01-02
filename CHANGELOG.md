@@ -4,6 +4,10 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 ## [Unreleased]
 
+### Added
+
+- The Mac's menu bar icon moves: its two squares slide together when MagicInput starts, and when sharing pauses or resumes, from either computer. With **Reduce motion** on in the Mac's Accessibility settings, it stays still.
+
 ## [0.13.1] - 2027-01-02
 
 ### Added
