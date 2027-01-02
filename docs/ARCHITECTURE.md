@@ -45,9 +45,14 @@ After the handshake both sides exchange `Hello` (name, OS, protocol version, scr
 | `ReturnInputs` | Stop lending inputs. Either computer can end pinning, and only the source can start it. |
 | `Layout` | The arrangement changed; the newest one wins. |
 | `Ping` | Keep-alive every second when idle; a silent link is dropped after 5 s. |
+| `Link` | Looking after both computers from either one: `About` (version and update progress), `Settings` (pause and the other shared settings, each with the time it changed; the newest wins), `Update` and `Restart`. |
 | `Offer`, `Answer`, `Data`, `Received` | A file AirDropped to the Mac, on a connection of its own (opened with `Offer` instead of a hello, so a big file never holds up the pointer). The PC takes it if the Mac's user is working on the PC, or if the PC was used more recently; the Mac removes its copy after `Received`. Between two Macs files are only offered with `airdrop = "always"`, since each Mac receives AirDrop itself. |
 
 Pinning is an optional protocol 7 extension. The encrypted `Hello` carries a `pin1` suffix after the postcard value. Existing readers ignore trailing bytes. The new message variants follow all existing variants, and the service uses them only with a peer that advertised the extension.
+
+`Link` needs no negotiation: it travels as a `Ping` followed by `link` and the message, so older versions take it for a keep-alive, and a message from a later version is skipped. `Update` and `Restart` name no version, address or file. The receiver looks up the newest release itself, downloads it from GitHub and verifies it like any other update (`src/update.rs`), so the other computer can only ask for the official release, never choose what gets installed.
+
+Updating runs in a process of its own, `magicinput update`, started by the service. It first gets the release ready, and with `--restart` installs it. Progress is kept in `update.toml` next to the settings; the service passes it on. On a Mac the new app must carry our Developer ID signature before it replaces the old one. On Windows, Setup is compared with the release's checksum again right before it runs, in a scheduled task of its own, because stopping the service ends everything the service started.
 
 Each connection has its own outgoing queue. Its writer merges consecutive moves and releases the encryption lock before writing to the socket. Disconnecting closes that session's queue and clears pending replay so old input cannot cross into a new session.
 

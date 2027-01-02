@@ -273,7 +273,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>
     </button>
     <button class="power" id="power" title="Start at login">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3.5v8"/><path d="M6.3 6.8a7.6 7.6 0 1 0 11.4 0"/></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path id="powerIcon" stroke-linejoin="round"/></svg>
     </button>
   </header>
 
@@ -478,6 +478,7 @@
         <span>Update on restart<span class="pdesc" style="display:block">Installs a new version by itself the next time you sign in.</span></span>
       </label>
     </div>
+    <div class="sheethint" id="updateBoth" hidden></div>
   </div>
   <div class="sheet" id="privacySheet" inert>
     <div class="sheethead"><span>Privacy</span><button class="x" id="privacyClose" aria-label="Close privacy">
@@ -510,14 +511,21 @@
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   let S = null, walls = {}, ready = false, sentHeight = 0;
 
-  $('power').onclick = () => send('login', !S?.login);
+  // Off: turn on. Running: pause or resume both computers.
+  const ICONS = { power: 'M12 3.5v8M6.3 6.8a7.6 7.6 0 1 0 11.4 0', pause: 'M9 6v12M15 6v12', play: 'M8.5 5.5v13l10-6.5z' };
+  const powerAction = s => !s.running || s.waiting_for_permission ? 'power' : s.paused ? 'play' : 'pause';
+  $('power').onclick = () => {
+    const action = S && powerAction(S);
+    if (action === 'power') send('login', !S.login);
+    else if (action) send('pause', action === 'pause');
+  };
   const shortcut = s => s.os === 'mac' ? 'Control + Option + Esc' : 'Ctrl + Alt + Esc';
   const hasInputs = group => !!(group?.pointer || group?.keyboard);
   const pinned = s => hasInputs(s.sending) || hasInputs(s.receiving);
   let inputTicket, submittedAt = 0;
   const selection = () => ({ pointer: $('pinPointer').checked, keyboard: $('pinKeyboard').checked });
   function renderInputs(s, reset = false) {
-    const enabled = !!(s.peer && s.input_ticket);
+    const enabled = !!(s.peer && s.input_ticket && !s.paused);
     if (inputTicket !== s.input_ticket) {
       inputTicket = s.input_ticket;
       submittedAt = 0;
@@ -533,7 +541,7 @@
     $('inputs').classList.toggle('on', pinned(s));
     $('inputTarget').textContent = enabled
       ? 'Send from this ' + (s.os === 'mac' ? 'Mac' : 'PC') + ' to ' + s.peer
-      : s.peer ? 'Update MagicInput on both computers to pin inputs.' : 'Connect another computer to pin inputs.';
+      : s.paused ? 'Resume sharing to pin inputs.' : s.peer ? 'Update MagicInput on both computers to pin inputs.' : 'Connect another computer to pin inputs.';
     $('inputSource').hidden = !hasInputs(s.receiving);
     if (hasInputs(s.receiving)) {
       const group = s.receiving.pointer ? (s.receiving.keyboard ? 'pointer and keyboard' : 'pointer') : 'keyboard';
@@ -694,7 +702,7 @@
     updates(true);
     if (!S.update.version && S.update.state !== 'checking') send('check_update');
   };
-  $('updateAction').onclick = () => send(S.update.version ? 'update' : 'check_update');
+  $('updateAction').onclick = () => send(S.update.state === 'ready' ? 'restart' : S.update.version ? 'update' : 'check_update');
   $('whatsNew').onclick = () => send('release_page');
   $('checkUpdates').onchange = () => send('check_updates', $('checkUpdates').checked);
   $('autoUpdate').onchange = () => send('auto_update', $('autoUpdate').checked);
@@ -895,6 +903,9 @@
       hint = s.login ? 'Waiting for the background service…' : 'Turn on MagicInput to share your pointer';
     } else if (s.waiting_for_permission) {
       hint = 'Allow Accessibility and Input Monitoring';
+    } else if (s.paused) {
+      dot += ' wait';
+      hint = s.peer && !s.linked ? 'Paused here. ' + s.peer + ' can’t cross over either' : 'Paused on both computers. Resume from either one';
     } else if (offline(s)) {
       dot += ' offline';
       if (!s.last_peer) text = 'Offline · Searching…';
@@ -909,8 +920,12 @@
     }
     $('dot').className = dot;
     if ($('status').textContent !== text) $('status').textContent = $('status').title = text;
-    $('power').classList.toggle('on', s.login);
-    $('power').title = s.login ? 'On, starts at login' : 'Off';
+    const action = powerAction(s);
+    $('powerIcon').setAttribute('d', ICONS[action]);
+    $('powerIcon').setAttribute('fill', action === 'play' ? 'currentColor' : 'none');
+    $('power').classList.toggle('on', action === 'power' ? s.login : action === 'pause');
+    $('power').title = action === 'pause' ? 'Pause both computers' : action === 'play' ? 'Resume both computers' : s.login ? 'Turn off' : 'Turn on';
+    $('power').setAttribute('aria-label', $('power').title);
 
     if (!drag) { S = s; view = null; drawArrange(); }
     renderInputs(s);
@@ -951,20 +966,29 @@
     $('usageRow').hidden = !s.usage_available;
     $('usageOff').hidden = !!s.usage_available;
     $('shareUsage').checked = !!s.share_usage;
-    const available = !!version, installing = state === 'installing';
+    const offered = !!version, both = s.partner ? ' both' : '', busy = state === 'downloading' || state === 'restarting';
     $('updates').hidden = state === 'store';
-    $('updates').textContent = installing ? 'Updating…' : available ? 'Update to v' + version : 'Check for updates';
-    $('updates').classList.toggle('available', available);
-    $('installed').textContent = 'Installed version ' + s.version;
-    $('whatsNew').hidden = !available;
-    const message = installing ? 'Updating to ' + version + '…'
-      : state === 'install_failed' ? 'Couldn’t install ' + version
-      : available ? 'Version ' + version + ' is available'
+    $('updates').textContent = state === 'downloading' ? 'Downloading…' : state === 'restarting' ? 'Restarting…'
+      : state === 'ready' ? 'Restart to update' : offered ? 'Update to v' + version : 'Check for updates';
+    $('updates').classList.toggle('available', offered);
+    const STEP = { downloading: ', downloading', ready: ', ready', installing: ', restarting', failed: ', couldn’t update' };
+    $('installed').textContent = s.partner
+      ? (mac ? 'This Mac ' : 'This PC ') + s.version + ' · ' + s.peer + ' ' + s.partner.version + (STEP[s.partner.step] || '')
+      : 'Installed version ' + s.version;
+    $('whatsNew').hidden = !offered;
+    const message = state === 'downloading' ? 'Downloading ' + version + '…'
+      : state === 'ready' ? 'Version ' + version + ' is ready'
+      : state === 'restarting' ? 'Restarting into ' + version + '…'
+      : state === 'update_failed' ? 'Couldn’t install the update'
+      : offered ? 'Version ' + version + ' is available'
       : state === 'current' || state === 'updated' ? 'You’re up to date' : state === 'failed' ? 'Couldn’t check for updates' : 'Checking for updates…';
     if ($('updateState').textContent !== message) $('updateState').textContent = message;
-    $('updateAction').disabled = installing || state === 'checking' || state === 'idle';
-    $('updateAction').textContent = installing ? 'Updating…' : state === 'available' ? 'Update'
-      : state === 'failed' || state === 'install_failed' ? 'Try again' : 'Check again';
+    $('updateAction').disabled = busy || state === 'checking' || state === 'idle';
+    $('updateAction').textContent = state === 'available' ? 'Update' + both : state === 'ready' ? 'Restart' + both
+      : state === 'downloading' ? 'Downloading…' : state === 'restarting' ? 'Restarting…'
+      : state === 'failed' || state === 'update_failed' ? 'Try again' : 'Check again';
+    $('updateBoth').hidden = !s.peer;
+    $('updateBoth').textContent = s.partner ? 'These settings apply to both computers.' : (s.peer || '') + ' updates separately this time.';
     $('checkUpdates').checked = !!s.check_updates;
     $('autoUpdate').checked = s.check_updates && s.auto_update;
     $('autoUpdate').disabled = !s.check_updates;

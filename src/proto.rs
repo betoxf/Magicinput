@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Layout;
 use crate::geom::Rect;
+use crate::update::Progress;
 
 pub const PROTOCOL_VERSION: u32 = 7;
 
@@ -79,6 +80,39 @@ impl Inputs {
     }
 }
 
+/// On/off settings of the pair: changing one on either computer changes it on both.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Setting {
+    Paused,
+    Clipboard,
+    SwapCtrlCmd,
+    CheckUpdates,
+    AutoUpdate,
+}
+
+/// What a computer tells the other one about itself.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct About {
+    pub version: String,
+    /// How far along an update is; `None` if something else updates it (the Microsoft Store).
+    pub update: Option<Progress>,
+}
+
+/// Looking after both computers from either one. These travel behind a `Ping` (`LINK_MARK` in
+/// net.rs), so a version that doesn't know them, or only some of them, ignores them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub enum Link {
+    About(About),
+    /// The settings changed so far, each with when that was (unix ms). The newest change wins.
+    Settings(Vec<(Setting, bool, u64)>),
+    /// Get the newest release ready. Never says which or from where: the receiver finds,
+    /// downloads and verifies it by itself.
+    Update,
+    /// Install it and restart.
+    Restart,
+}
+
 /// Scroll amounts use the Windows convention: 120 units = one wheel notch,
 /// `dy > 0` scrolls up (away from the user), `dx > 0` scrolls right.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -137,4 +171,6 @@ pub enum Msg {
     // volunteer its own inputs or return borrowed ones, never request a new input remotely.
     Pin(Inputs),
     ReturnInputs,
+    #[serde(skip)]
+    Link(Link),
 }

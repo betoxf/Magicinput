@@ -20,7 +20,8 @@ use wry::{WebView, WebViewBuilder};
 
 use crate::config::{self, Config, Layout};
 use crate::geom::{self, Placement, Rect};
-use crate::proto::Side;
+use crate::proto::{Setting, Side};
+use crate::update::State as Release;
 use crate::{platform, service, status, update};
 
 /// Local port a running window listens on, so opening the app again just brings it forward.
@@ -47,8 +48,8 @@ enum UserEvent {
     Tick,
     /// Start-at-login finished changing (it can take a moment, or an admin prompt on Windows).
     LoginChanged,
-    UpdateChecked(update::State),
-    UpdateInstalled(Result<(), String>),
+    /// The newest release, if GitHub answered.
+    UpdateChecked(Option<String>),
     /// Another window came to the front (Windows; see `watch_activation`).
     #[cfg_attr(not(windows), allow(dead_code))]
     Deactivated,
@@ -57,6 +58,7 @@ enum UserEvent {
 struct Tray {
     icon: TrayIcon,
     status: MenuItem,
+    off: MenuItem,
 }
 
 /// Start the settings window in its own process (at login only the icon, if it's turned on).
@@ -70,6 +72,20 @@ pub fn launch(background: bool) {
         cmd.arg("--background");
     }
     let _ = cmd.spawn();
+}
+
+/// Ask an open panel (and its icon) to make room for a new version. Whether there was one.
+#[cfg(target_os = "macos")]
+pub fn close_running() -> bool {
+    let Ok(mut s) = TcpStream::connect_timeout(&([127, 0, 0, 1], UI_PORT).into(), Duration::from_millis(300)) else { return false };
+    let _ = s.write_all(b"exit\n");
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(100));
+        if TcpListener::bind(("127.0.0.1", UI_PORT)).is_ok() {
+            break;
+        }
+    }
+    true
 }
 
 /// A LaunchAgent pointing to the installer breaks as soon as the disk is ejected.
@@ -158,8 +174,12 @@ pub fn run(background: bool) {
             for s in l.incoming().flatten() {
                 let mut line = String::new();
                 let _ = BufReader::new(s).read_line(&mut line);
-                if line.trim() == "show" {
-                    let _ = p.send_event(UserEvent::Show);
+                match line.trim() {
+                    "show" => {
+                        let _ = p.send_event(UserEvent::Show);
+                    }
+                    "exit" => std::process::exit(0),
+                    _ => {}
                 }
             }
         });
@@ -217,23 +237,30 @@ pub fn run(background: bool) {
     let store = crate::packaged();
     #[cfg(not(windows))]
     let store = false;
-    let mut release = if store { update::State::Store } else { update::State::Idle };
+    // How looking for a release went, the newest one found, and what that means for both computers.
+    let mut check = if store { Release::Store } else { Release::Idle };
+    let mut latest: Option<String> = None;
+    let mut release = check.clone();
     let mut checked_at = None;
-    // Update on restart. Not in the start that follows an update, so one can never loop.
-    let mut at_start = background && !store && cfg.check_updates && cfg.auto_update && cfg.updated_from.is_empty();
-    if !cfg.updated_from.is_empty() {
-        if !store && cfg.updated_from != env!("CARGO_PKG_VERSION") {
-            release = update::State::Updated;
-        }
-        save(|c| c.updated_from.clear());
+    // What was just asked for, until the service gets to it.
+    let mut asked: Option<(Release, std::time::Instant)> = None;
+    let after_update = update::after_update().filter(|_| !store);
+    if after_update == Some(true) {
+        check = Release::Updated;
+        update::finished();
     }
+    // Update on restart, also for a download that was waiting for one. Not in the start that
+    // follows an update, so one can never loop.
+    let waiting = update::progress().is_some_and(|p| p.step == update::Step::Ready);
+    let mut at_start = background && after_update.is_none() && (waiting || (cfg.check_updates && cfg.auto_update));
     // The notice next to the icon, what it says, and what the user doesn't need to hear again.
     let mut notice: Option<(Window, WebView)> = None;
     let mut said = None;
-    let mut seen = update::State::Available(cfg.update_later);
+    let mut seen = Release::Available(cfg.update_later);
     let started = std::time::Instant::now();
     // Give the network a moment after signing in.
     let mut look_at = started + Duration::from_secs(if at_start { 10 } else { 60 });
+    let mut st = status::read();
 
     event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
@@ -286,57 +313,53 @@ pub fn run(background: bool) {
                     } else {
                         win = None;
                         tray = None;
-                        release = update::State::Idle;
+                        asked = None;
                     }
                 }
+                "off" => set_login(false, &proxy),
                 _ => {}
             },
             Event::UserEvent(UserEvent::LoginChanged) => login = service::installed(),
-            Event::UserEvent(UserEvent::UpdateChecked(result)) => {
-                if result == update::State::Failed {
+            Event::UserEvent(UserEvent::UpdateChecked(found)) => {
+                if let Some(v) = found {
+                    check = Release::Current;
+                    if std::mem::take(&mut at_start)
+                        && update::newer(&v, update::VERSION)
+                        && started.elapsed() < update::START
+                        && !shown
+                        && !in_use(&status::read())
+                    {
+                        update::spawn(true);
+                    }
+                    latest = Some(v);
+                } else {
+                    check = Release::Failed;
                     checked_at = None; // try again within the hour
                     if at_start && started.elapsed() < update::START {
                         look_at = std::time::Instant::now() + Duration::from_secs(60);
                     }
                 }
-                release = result;
-                if at_start && release != update::State::Failed {
-                    at_start = false;
-                    if release.installs_at_start(started.elapsed(), shown || in_use(&status::read())) {
-                        install_update(&mut release, &proxy);
-                    }
-                }
                 let _ = proxy.send_event(UserEvent::Tick);
-            }
-            Event::UserEvent(UserEvent::UpdateInstalled(result)) => {
-                #[cfg(target_os = "macos")]
-                if result.is_ok() {
-                    service::restart_updated(tray.is_some());
-                }
-                if let (Err(e), update::State::Installing(v)) = (result, &release) {
-                    eprintln!("update: {e}");
-                    release = update::State::InstallFailed(v.clone());
-                    save(|c| c.updated_from.clear());
-                    let _ = proxy.send_event(UserEvent::Tick);
-                }
             }
             Event::UserEvent(UserEvent::Tick) => {
                 if std::time::Instant::now() >= look_at {
                     look_at = std::time::Instant::now() + CHECK_EVERY;
                     daily_check = true;
                 }
-                if release == update::State::Updated && started.elapsed() > Duration::from_secs(10) {
-                    release = update::State::Idle;
+                if check == Release::Updated && started.elapsed() > Duration::from_secs(10) {
+                    check = Release::Idle;
                 }
-                let st = status::read();
+                st = status::read();
                 quit_failed &= st.is_some();
                 if let Some(t) = &tray {
+                    t.off.set_enabled(login);
                     t.status.set_text(if quit_failed {
                         "Couldn't stop sharing · Try again".into()
                     } else {
                         status_line(&st)
                     });
                 }
+                release = what_now(&check, latest.as_deref(), &st, &mut asked);
                 // A hidden panel catches up when it's shown again.
                 if (shown || !loaded) && let Some((_, wv)) = &win {
                     refresh_screens(target, wv, loaded, &mut names);
@@ -348,7 +371,8 @@ pub fn run(background: bool) {
                 let v = &m["v"];
                 match m["t"].as_str().unwrap_or("") {
                     "side" => save(|c| c.peer_side = v.as_str().and_then(crate::proto::Side::parse)),
-                    "swap" => save(|c| c.swap_ctrl_cmd = v.as_bool().unwrap_or(true)),
+                    "pause" => save(|c| c.set_shared(Setting::Paused, v.as_bool().unwrap_or(true))),
+                    "swap" => save(|c| c.set_shared(Setting::SwapCtrlCmd, v.as_bool().unwrap_or(true))),
                     "pin_inputs" => {
                         if let Ok(request) = serde_json::from_value::<config::InputRequest>(v.clone())
                             && status::read().and_then(|s| s.input_ticket).as_ref() == Some(&request.ticket)
@@ -356,7 +380,7 @@ pub fn run(background: bool) {
                             save(|c| c.input_request = Some(request));
                         }
                     }
-                    "clipboard" => save(|c| c.clipboard = v.as_bool().unwrap_or(true)),
+                    "clipboard" => save(|c| c.set_shared(Setting::Clipboard, v.as_bool().unwrap_or(true))),
                     "show_agent_screens" => save(|c| c.show_agent_screens = v.as_bool().unwrap_or(false)),
                     "hide_studio_apps" => save(|c| c.hide_studio_apps = v.as_bool().unwrap_or(true)),
                     "studio_apps" if shown => {
@@ -420,10 +444,17 @@ pub fn run(background: bool) {
                     "buy" => open_url(crate::license::BUY_URL),
                     "report" => open_url(&update::report_url()),
                     "check_update" => manual_check = true,
-                    "check_updates" if !store => save(|c| c.check_updates = v.as_bool().unwrap_or(false)),
+                    "check_updates" if !store => save(|c| c.set_shared(Setting::CheckUpdates, v.as_bool().unwrap_or(false))),
                     "release_page" => open_url(update::RELEASES_URL),
-                    "auto_update" if !store => save(|c| c.auto_update = v.as_bool().unwrap_or(false)),
-                    "update" => install_update(&mut release, &proxy),
+                    "auto_update" if !store => save(|c| c.set_shared(Setting::AutoUpdate, v.as_bool().unwrap_or(false))),
+                    "update" => if let Release::Available(v) | Release::UpdateFailed(v) = &release {
+                        asked = Some((Release::Downloading(v.clone()), std::time::Instant::now()));
+                        update_both(&st, false);
+                    }
+                    "restart" => if let Release::Ready(v) = &release {
+                        asked = Some((Release::Restarting(v.clone()), std::time::Instant::now()));
+                        update_both(&st, true);
+                    }
                     "notice_ready" => {
                         if let Some((w, _)) = &notice {
                             // By the icon on a Mac; where Windows shows its own notifications on a PC.
@@ -437,7 +468,7 @@ pub fn run(background: bool) {
                     }
                     "notice_later" => {
                         seen = release.clone();
-                        if let update::State::Available(v) = &release {
+                        if let Release::Available(v) = &release {
                             save(|c| c.update_later = v.clone());
                         }
                     }
@@ -448,7 +479,7 @@ pub fn run(background: bool) {
                     "auto" => save(|c| {
                         c.layout = None;
                         c.peer_side = None;
-                        c.layout_time = now_ms();
+                        c.layout_time = config::now_ms();
                     }),
                     #[cfg(target_os = "macos")]
                     "move_display" => {
@@ -466,12 +497,13 @@ pub fn run(background: bool) {
                             let length = geom::along_extent(&theirs, side).1;
                             save(|c| {
                                 c.layout = Some(Layout { side, offset, length, owner: c.id.clone(), owner_screens: mine });
-                                c.layout_time = now_ms();
+                                c.layout_time = config::now_ms();
                             });
                         }
                     }
                     _ => {}
                 }
+                release = what_now(&check, latest.as_deref(), &st, &mut asked);
                 if !manual_check && let Some((_, wv)) = &win {
                     let _ = wv.evaluate_script(&format!("render({})", state(&status::read(), login, &names, &release)));
                 }
@@ -505,13 +537,14 @@ pub fn run(background: bool) {
         // On request, or once a day if the user turned that on.
         if show || manual_check || daily_check {
             let now = crate::license::now();
-            if release.can_check(manual_check, Config::load().check_updates, checked_at, now) {
+            // A download waiting for its restart goes ahead even without automatic checks.
+            if check.can_check(manual_check || (at_start && daily_check), Config::load().check_updates, checked_at, now) {
                 checked_at = Some(now);
-                release = update::State::Checking;
+                check = Release::Checking;
                 let _ = proxy.send_event(UserEvent::Tick);
                 let p = proxy.clone();
                 std::thread::spawn(move || {
-                    let _ = p.send_event(UserEvent::UpdateChecked(update::check()));
+                    let _ = p.send_event(UserEvent::UpdateChecked(update::latest()));
                 });
             }
         }
@@ -545,30 +578,17 @@ pub fn run(background: bool) {
         if say != said {
             match (&say, &notice) {
                 (Some(s), Some((_, wv))) => {
-                    let _ = wv.evaluate_script(&format!("render({})", notice_state(s)));
+                    let _ = wv.evaluate_script(&format!("render({})", notice_state(s, &st)));
                 }
-                (Some(s), None) => notice = open_notice(target, &proxy, s),
+                (Some(s), None) => notice = open_notice(target, &proxy, s, &st),
                 (None, _) => notice = None,
             }
             said = say;
         }
         // Nothing on screen and no icon: nothing left to do.
-        if win.is_none() && tray.is_none() && notice.is_none() && !matches!(release, update::State::Installing(_)) {
+        if win.is_none() && tray.is_none() && notice.is_none() {
             *flow = ControlFlow::Exit;
         }
-    });
-}
-
-/// Download and install the release on offer. `UpdateInstalled` reports back, unless the new
-/// version has already taken over.
-fn install_update(release: &mut update::State, proxy: &EventLoopProxy<UserEvent>) {
-    let (update::State::Available(v) | update::State::InstallFailed(v)) = &*release else { return };
-    let version = v.clone();
-    *release = update::State::Installing(version.clone());
-    save(|c| c.updated_from = env!("CARGO_PKG_VERSION").into());
-    let p = proxy.clone();
-    std::thread::spawn(move || {
-        let _ = p.send_event(UserEvent::UpdateInstalled(update::install(&version)));
     });
 }
 
@@ -586,14 +606,45 @@ fn open_window(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy
 }
 
 /// The page asks to be shown once it knows its height ("notice_ready").
-fn open_notice(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>, release: &update::State) -> Option<(Window, WebView)> {
-    let html = NOTICE_HTML.replace("/*STATE*/", &notice_state(release));
+fn open_notice(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>, release: &Release, st: &Option<status::Status>) -> Option<(Window, WebView)> {
+    let html = NOTICE_HTML.replace("/*STATE*/", &notice_state(release, st));
     glass_window(target, proxy, &html, LogicalSize::new(NOTICE_W, 90.0), false)
 }
 
-fn notice_state(release: &update::State) -> String {
+/// The other computer, if it can be updated from here: connected, and 0.12 or later.
+fn partner(st: &Option<status::Status>) -> Option<(&str, &update::Progress)> {
+    let about = st.as_ref()?.about.as_ref()?;
+    Some((&about.version, about.update.as_ref()?))
+}
+
+/// What there is to say about updates right now.
+fn what_now(check: &Release, latest: Option<&str>, st: &Option<status::Status>, asked: &mut Option<(Release, std::time::Instant)>) -> Release {
+    let here = update::progress().unwrap_or_default();
+    let now = Release::of_both(check, latest, (update::VERSION, &here), partner(st));
+    // The service notices a request within a second. Don't flip back to the button until then.
+    if let Some((wanted, since)) = asked {
+        let done = std::mem::discriminant(wanted) == std::mem::discriminant(&now);
+        if !done && since.elapsed() < Duration::from_secs(4) {
+            return wanted.clone();
+        }
+        *asked = None;
+    }
+    now
+}
+
+/// Through the service, which asks the other computer, too. By itself if the service is off.
+fn update_both(st: &Option<status::Status>, restart: bool) {
+    if st.is_some() {
+        save(|c| c.update_request = Some(config::UpdateRequest { restart, at: config::now_ms() }));
+    } else {
+        update::spawn(restart);
+    }
+}
+
+fn notice_state(release: &Release, st: &Option<status::Status>) -> String {
     let c = Config::load();
     json!({
+        "peer": partner(st).and(st.as_ref().and_then(|s| s.peer.as_ref())),
         "auto_update": c.check_updates && c.auto_update,
         "os": if cfg!(target_os = "macos") { "mac" } else { "windows" },
         "version": env!("CARGO_PKG_VERSION"),
@@ -735,6 +786,7 @@ fn place(w: &Window, anchor: Option<tray_icon::Rect>, width: f64, height: f64) {
 
 fn make_tray() -> Option<Tray> {
     let status = MenuItem::new("MagicInput", false, None);
+    let off = MenuItem::with_id("off", if cfg!(target_os = "macos") { "Turn Off and Don’t Start at Login" } else { "Turn Off and Don’t Start at Sign-in" }, true, None);
     let menu = Menu::new();
     menu.append_items(&[
         &status,
@@ -743,6 +795,7 @@ fn make_tray() -> Option<Tray> {
         &MenuItem::with_id("report", "Report a Problem…", true, None),
         &MenuItem::with_id("hide", if cfg!(target_os = "macos") { "Hide from Menu Bar" } else { "Hide Icon" }, true, None),
         &PredefinedMenuItem::separator(),
+        &off,
         &MenuItem::with_id("quit", if cfg!(target_os = "macos") { "Quit MagicInput" } else { "Exit MagicInput" }, true, None),
     ])
     .ok()?;
@@ -761,7 +814,7 @@ fn make_tray() -> Option<Tray> {
     #[cfg(target_os = "macos")]
     apply_vector_icon(&icon);
     status.set_text(status_line(&status::read()));
-    Some(Tray { icon, status })
+    Some(Tray { icon, status, off })
 }
 
 fn load_icon() -> Option<Icon> {
@@ -819,6 +872,9 @@ fn status_line(st: &Option<status::Status>) -> String {
     let Some(s) = st else { return "Not running".into() };
     if s.waiting_for_permission {
         return "Permissions needed".into();
+    }
+    if s.paused {
+        return "Paused".into();
     }
     match &s.peer {
         Some(p) if s.sending.any() && s.receiving.any() => format!("Exchanging inputs with {p}"),
@@ -878,10 +934,6 @@ fn peer_bounds(st: &Option<status::Status>) -> Rect {
     st.as_ref()
         .and_then(|s| geom::union(&s.peer_screens).or_else(|| s.last_peer.as_ref()?.bounds))
         .unwrap_or(PLACEHOLDER)
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 #[derive(Default)]
@@ -1032,7 +1084,7 @@ fn move_display(id: u32, x: f64, y: f64) {
     if let Some(p) = placement_here(&c, &before, &status::read()) {
         save(|c| {
             c.layout = Some(Layout { side: p.side, offset: p.offset, length: p.length, owner: c.id.clone(), owner_screens: after });
-            c.layout_time = now_ms();
+            c.layout_time = config::now_ms();
         });
     }
 }
@@ -1073,7 +1125,7 @@ fn promotion_url(store: bool, hidden: bool, licensed: bool, id: &Value) -> Optio
     (uri.scheme_str() == Some("https") && uri.host().is_some_and(|host| !host.is_empty())).then_some(&card.url)
 }
 
-fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release: &update::State) -> String {
+fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release: &Release) -> String {
     let c = Config::load();
     let own = own_displays(st, names);
     let mine: Vec<Rect> = own.iter().map(|d| d.0).collect();
@@ -1098,7 +1150,7 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         .collect();
     let peer = peer_bounds(st);
     let license = crate::license::verify(&c.license).map(|l| l.plan);
-    let cards = promotions(matches!(release, update::State::Store), license.is_some());
+    let cards = promotions(matches!(release, Release::Store), license.is_some());
     let placement = placement_here(&c, &mine, st).map(|p| json!({ "side": format!("{:?}", p.side).to_lowercase(), "offset": p.offset, "length": p.length }));
     json!({
         "os": if cfg!(target_os = "macos") { "mac" } else { "windows" },
@@ -1120,6 +1172,9 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         "tray": c.show_tray,
         "login": login,
         "running": st.is_some(),
+        "paused": c.paused,
+        "linked": st.as_ref().is_some_and(|s| s.about.is_some()),
+        "partner": partner(st).map(|(version, p)| json!({ "version": version, "step": p.step })),
         "waiting_for_permission": st.as_ref().is_some_and(|s| s.waiting_for_permission),
         "status": status_line(st),
         "peer": st.as_ref().and_then(|s| s.peer.clone()),

@@ -65,6 +65,12 @@ enum Cmd {
     },
     /// Stop starting magicinput at login
     Uninstall,
+    /// Download the newest version, ready to install
+    Update {
+        /// Install it and restart MagicInput
+        #[arg(long)]
+        restart: bool,
+    },
     /// Show the business license, or activate a license key from your download page
     License { key: Option<String> },
 }
@@ -136,6 +142,10 @@ pub fn main_with(settings: fn(bool)) {
             }
             println!("{}", license::describe(&cfg));
         }
+        Cmd::Update { restart } => match update::run(restart) {
+            Ok(m) => println!("{m}"),
+            Err(e) => exit(&e),
+        },
         Cmd::Uninstall => match service::uninstall() {
             Ok(m) => println!("{m}"),
             Err(e) => exit(&e),
@@ -156,6 +166,7 @@ pub fn packaged() -> bool {
 
 fn run(mut cfg: Config) {
     service::QUIT.reset();
+    update::clean_up();
     let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
     logger.format_target(false);
     // Started from Finder/Explorer: no terminal to print to, so log next to the config.

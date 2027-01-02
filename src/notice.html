@@ -45,24 +45,29 @@
 <script>
   const send = (t, v) => window.ipc.postMessage(JSON.stringify({ t, v }));
   const $ = id => document.getElementById(id);
-  $('update').onclick = () => send('update');
   $('later').onclick = () => send('notice_later');
   $('page').onclick = () => send('release_page');
   window.render = s => {
     document.documentElement.dataset.os = s.os;
     const { state, version } = s.update;
+    const both = s.peer ? ' both' : '', here = s.os === 'mac' ? 'this Mac' : 'this PC';
     const [title, text] = {
-      available: ['MagicInput ' + version + ' is available', 'You have ' + s.version + '.' + (s.auto_update ? ' It installs on your next restart.' : '')],
-      installing: ['Updating to ' + version + '…', 'MagicInput restarts by itself in a moment.'],
-      install_failed: ['Couldn’t install the update', 'Try again, or use the'],
+      available: ['MagicInput ' + version + ' is available',
+        (s.peer ? 'For ' + here + ' and ' + s.peer + '.' : 'You have ' + s.version + '.') + (s.auto_update ? ' It installs on your next restart.' : '')],
+      downloading: ['Downloading ' + version + '…', 'You can keep working.'],
+      ready: ['MagicInput ' + version + ' is ready', s.peer ? 'Restart it on both computers to finish.' : 'Restart it to finish.'],
+      restarting: ['Restarting MagicInput…', s.peer ? 'Your computers reconnect by themselves.' : 'It’s back in a moment.'],
+      update_failed: ['Couldn’t install the update', 'Try again, or use the'],
       updated: ['MagicInput updated', 'You now have ' + s.version + '.'],
     }[state];
+    const busy = state === 'downloading' || state === 'restarting';
     $('title').textContent = title;
     $('text').textContent = text;
-    $('page').hidden = state !== 'install_failed';
-    $('progress').hidden = state !== 'installing';
-    $('actions').hidden = state === 'installing' || state === 'updated';
-    $('update').textContent = state === 'available' ? 'Update' : 'Try again';
+    $('page').hidden = state !== 'update_failed';
+    $('progress').hidden = !busy;
+    $('actions').hidden = busy || state === 'updated';
+    $('update').textContent = state === 'available' ? 'Update' + both : state === 'ready' ? 'Restart' + both : 'Try again';
+    $('update').onclick = () => send(state === 'ready' ? 'restart' : 'update');
     // The window is sized to this, then shown.
     send('notice_ready', $('notice').offsetHeight);
   };

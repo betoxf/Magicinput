@@ -7,14 +7,18 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 ### Added
 
 - **Report a problem**, at the bottom of the panel and in the menu bar / tray menu, opens a GitHub bug report with your MagicInput and system versions filled in. Nothing else (names, pairing code, logs) goes into the link.
-- **Update** in the panel downloads, checks and installs the new version in one click, then restarts MagicInput. A Mac update must carry the same Developer ID signature, and a Windows one must match the release's checksum.
+- **Update both** downloads a new version on both computers while you keep working. **Restart both** then switches them over, and they reconnect by themselves. Either computer can start it, and each one downloads and verifies its own copy. A Mac update must carry the same Developer ID signature, and a Windows one must match the release's checksum.
+- **Pause** replaces the power button while MagicInput runs. It pauses both computers, and either one resumes them. To stop MagicInput from starting at login, right-click its icon.
+- Pause, clipboard, the ⌘/Ctrl swap and the update settings are now shared: changing one changes it on both computers.
 - A small notice next to the icon tells you about a new version. MagicInput now checks once a day, not only when you open the panel. Checks are on for new installations; existing ones keep their setting.
 - **Update on restart** (off by default) installs a new version by itself the next time you sign in. It waits for the following restart if you're using the other computer at that moment.
+- `magicinput update` does the same from the command line.
 - The service log shows the time (UTC) of each line.
 
 ### Fixed
 
 - Moving the pointer quickly from side to side on the other computer no longer sends it home. That gesture now only works when the connection has stalled. Control+Option+Esc (Ctrl+Alt+Esc) always works.
+- Settings can no longer be lost if the panel and the service save them at the same moment.
 
 ## [0.11.2] - 2026-12-30
 

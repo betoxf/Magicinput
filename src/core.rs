@@ -20,7 +20,8 @@ use crate::platform;
 #[cfg(test)]
 #[path = "core/test_platform.rs"]
 mod platform;
-use crate::proto::{Button, Inputs, Msg, Os, Side};
+use crate::proto::{About, Button, Inputs, Link, Msg, Os, Setting, Side};
+use crate::update::{self, Progress};
 
 mod pinning;
 use pinning::Pins;
@@ -142,6 +143,9 @@ struct State {
     out: Option<Sender<Msg>>,
     peer: Option<Peer>,
     last_peer: Option<crate::status::LastPeer>,
+    /// What the other computer said about itself (0.12 and later), and this one's own update.
+    about: Option<About>,
+    progress: Option<Progress>,
     /// Where the other computer sits, from the arrangement (in this computer's units).
     placement: Option<geom::Placement>,
     /// `layout_time` last applied, and the last one that came from the other computer.
@@ -240,6 +244,8 @@ impl Core {
                 out: None,
                 peer: None,
                 last_peer: None,
+                about: None,
+                progress: None,
                 placement: None,
                 layout_seen,
                 layout_synced: 0,
@@ -409,6 +415,7 @@ impl Core {
                             self.keyboard_home(&mut st);
                         }
                         if st.peer.is_none()
+                            || self.paused()
                             || !st.local_buttons.is_empty()
                             || Instant::now() < st.recovery_until
                             || st.last_switch.elapsed() < Duration::from_millis(300)
@@ -586,7 +593,7 @@ impl Core {
         let mode = self.mode.load(Ordering::SeqCst);
         match msg {
             Msg::Pin(inputs) if st.pins.ticket.is_some() => {
-                if inputs.any() && Instant::now() < st.recovery_until {
+                if inputs.any() && (self.paused() || Instant::now() < st.recovery_until) {
                     st.send(Msg::ReturnInputs);
                 } else {
                     self.receive_inputs(&mut st, inputs);
@@ -602,7 +609,7 @@ impl Core {
                 }
                 // With the screens off, their pointer would be lost here: send it straight back.
                 let asleep = platform::displays_asleep();
-                if asleep || Instant::now() < st.recovery_until {
+                if asleep || self.paused() || Instant::now() < st.recovery_until {
                     if asleep {
                         info!("The displays are asleep: sending the pointer back");
                     }
@@ -715,7 +722,7 @@ impl Core {
             // MagicInput 0.4 announced its trial status; there's no trial anymore.
             Msg::Access { .. } => {}
             // The other computer was clicked: our keyboard types there now.
-            Msg::Focus if mode == LOCAL && !st.keys_to_peer && Instant::now() >= st.recovery_until => {
+            Msg::Focus if mode == LOCAL && !st.keys_to_peer && !self.paused() && Instant::now() >= st.recovery_until => {
                 self.release_injected(&mut st);
                 st.keyboard_claimed = false;
                 st.local_motion = 0.0;
@@ -731,7 +738,19 @@ impl Core {
                     save_layout(layout, time);
                 }
             }
-            Msg::Clipboard { text } if !st.pins.active() && Instant::now() >= st.recovery_until => self.sync_clipboard(&mut st, Some(text)),
+            Msg::Link(Link::About(about)) => st.about = Some(about),
+            Msg::Link(Link::Settings(theirs)) => {
+                let mut cfg = self.cfg.read().unwrap().clone();
+                if cfg.adopt_shared(&theirs) {
+                    self.replace_config(&mut st, cfg);
+                    save_shared(&theirs);
+                }
+            }
+            Msg::Link(link @ (Link::Update | Link::Restart)) => {
+                info!("The other computer asked for an update");
+                update::spawn(link == Link::Restart);
+            }
+            Msg::Clipboard { text } if !st.pins.active() && !self.paused() && Instant::now() >= st.recovery_until => self.sync_clipboard(&mut st, Some(text)),
             _ => {}
         }
     }
@@ -774,6 +793,53 @@ impl Core {
         st.pins.ticket = peer.can_pin.then(crate::config::new_id);
         st.peer = Some(peer);
         self.update_placement(&mut st);
+        st.about = None;
+        self.introduce(&st);
+        let settings = self.cfg.read().unwrap().shared_settings();
+        if !settings.is_empty() {
+            st.send(Msg::Link(Link::Settings(settings)));
+        }
+    }
+
+    fn introduce(&self, st: &State) {
+        let about = About { version: update::VERSION.into(), update: st.progress.clone() };
+        st.send(Msg::Link(Link::About(about)));
+    }
+
+    /// How far along this computer's update is, for the other one's panel.
+    pub fn set_progress(&self, progress: Option<Progress>) {
+        let mut st = self.st.lock().unwrap();
+        if st.progress != progress {
+            st.progress = progress;
+            self.introduce(&st);
+        }
+    }
+
+    /// Nothing crosses, in either direction, until either computer resumes.
+    pub fn paused(&self) -> bool {
+        self.cfg.read().unwrap().paused
+    }
+
+    fn replace_config(&self, st: &mut State, cfg: Config) {
+        let pause = {
+            let mut current = self.cfg.write().unwrap();
+            if current.clipboard && !cfg.clipboard {
+                st.clipboard_generation += 1;
+                st.last_clipboard = None;
+            }
+            let pause = cfg.paused && !current.paused;
+            if cfg.paused != current.paused {
+                info!("{}", if cfg.paused { "Paused" } else { "Resumed" });
+            }
+            *current = cfg;
+            pause
+        };
+        if pause {
+            // Everything goes home, whoever has it.
+            self.recover(st, "paused");
+            self.release_injected(st);
+            st.keyboard_claimed = false;
+        }
     }
 
     /// Apply settings changed while running (from the settings window).
@@ -790,13 +856,21 @@ impl Core {
         } else if let Some(request) = &cfg.input_request {
             self.input_request(&mut st, request);
         }
-        {
-            let mut current = self.cfg.write().unwrap();
-            if current.clipboard && !cfg.clipboard {
-                st.clipboard_generation += 1;
-                st.last_clipboard = None;
-            }
-            *current = cfg;
+        let (settings, request) = {
+            let old = self.cfg.read().unwrap();
+            let settings = cfg.shared_settings();
+            (
+                (settings != old.shared_settings()).then_some(settings),
+                cfg.update_request.clone().filter(|r| old.update_request.as_ref() != Some(r)),
+            )
+        };
+        self.replace_config(&mut st, cfg);
+        if let Some(settings) = settings {
+            st.send(Msg::Link(Link::Settings(settings)));
+        }
+        if let Some(request) = request {
+            st.send(Msg::Link(if request.restart { Link::Restart } else { Link::Update }));
+            update::spawn(request.restart);
         }
         if !self.cfg.read().unwrap().keyboard_follows_click {
             if st.keys_to_peer {
@@ -848,6 +922,8 @@ impl Core {
             sending: st.pins.sending,
             receiving: st.pins.receiving,
             license,
+            paused: self.paused(),
+            about: st.about.clone(),
             screens: platform::logical_displays(),
             peer_screens: st.peer.as_ref().map(|p| p.screens.clone()).unwrap_or_default(),
             ..Default::default()
@@ -866,6 +942,7 @@ impl Core {
             let held = std::mem::take(&mut st.forwarded_keys);
             st.pins.released_keys.extend(held);
         }
+        st.about = None;
         st.pins.ticket = None;
         st.pins.sending = Inputs::default();
         st.pins.receiving = Inputs::default();
@@ -954,7 +1031,7 @@ impl Core {
     /// Not when this computer has a keyboard of its own: then a click here means working here
     /// with that keyboard, and the other computer's keyboard stays where it is.
     fn claim_keyboard(&self, st: &mut State) {
-        if st.peer.is_none() || !self.cfg.read().unwrap().keyboard_follows_click {
+        if st.peer.is_none() || self.paused() || !self.cfg.read().unwrap().keyboard_follows_click {
             return;
         }
         if st.keys_to_peer {
@@ -1116,6 +1193,17 @@ fn save_layout(layout: Option<crate::config::Layout>, time: u64) {
     c.save();
 }
 
+/// Keep the other computer's newer settings, too.
+fn save_shared(theirs: &[(Setting, bool, u64)]) {
+    if cfg!(test) {
+        return; // never the real settings
+    }
+    let mut c = Config::load();
+    if c.adopt_shared(theirs) {
+        c.save();
+    }
+}
+
 /// A key from the other computer, as this one types it: Ctrl and Cmd/Win swap between a Mac and
 /// a PC (if turned on), so each side's shortcuts do the native thing. Two Macs (or two PCs)
 /// already share the same shortcuts, so their keys pass through unchanged.
@@ -1162,7 +1250,98 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let core = Core::new(Config { has_keyboard, ..Config::default() });
         core.on_connect(Peer { can_pin: true, name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Link(Link::About(_)))), "it introduces itself");
         (core, rx)
+    }
+
+    /// Change a shared setting the way the panel does.
+    fn set(core: &Core, setting: Setting, on: bool) {
+        let mut cfg = core.cfg.read().unwrap().clone();
+        cfg.set_shared(setting, on);
+        core.reload(cfg);
+    }
+
+    fn pass_on(rx: &crossbeam_channel::Receiver<Msg>, target: &Core) -> usize {
+        rx.try_iter().map(|msg| target.on_remote(msg)).count()
+    }
+
+    #[test]
+    fn either_computer_pauses_and_resumes_both() {
+        let (mac, from_mac) = connected(true);
+        let (pc, from_pc) = connected(true);
+        for core in [&mac, &pc] {
+            core.cfg.write().unwrap().clipboard = false;
+        }
+        mac.mode.store(REMOTE, Ordering::SeqCst);
+        pc.on_remote(Msg::Enter { ratio: 0.5, side: Side::Right });
+        pc.on_remote(Msg::Key { hid: 4, down: true });
+        platform::events();
+
+        // Paused on the PC while the Mac works on it: everything goes home, nothing stays held.
+        set(&pc, Setting::Paused, true);
+        assert_eq!(platform::events(), [LocalEvent::Key { hid: 4, down: false }]);
+        pass_on(&from_pc, &mac);
+        assert!(mac.paused() && mac.status().paused);
+        assert!(!mac.is_remote() && !pc.is_remote());
+        assert_eq!(pass_on(&from_mac, &pc), 0, "the Mac has nothing to answer");
+
+        // Nothing crosses, whoever tries, even long after the emergency pause.
+        for core in [&mac, &pc] {
+            let mut st = core.st.lock().unwrap();
+            st.recovery_until -= RECOVERY_PAUSE;
+            st.last_switch -= Duration::from_secs(1);
+        }
+        nearly_across(&mac);
+        let out = LocalEvent::Move { x: 799.0, y: 300.0, dx: 200.0, dy: 0.0 };
+        assert!(!mac.on_local_input(out));
+        mac.on_local_input(LocalEvent::Button { button: Button::Left, down: true });
+        mac.on_local_input(LocalEvent::Button { button: Button::Left, down: false });
+        assert!(from_mac.is_empty());
+        // An older version doesn't know about pausing, but is sent back.
+        pc.on_remote(Msg::Enter { ratio: 0.5, side: Side::Right });
+        assert!(matches!(from_pc.try_recv(), Ok(Msg::Leave { .. })));
+        assert_eq!(pc.mode.load(Ordering::SeqCst), LOCAL);
+        pc.on_remote(Msg::Focus);
+        assert!(!pc.on_local_input(LocalEvent::Key { hid: 5, down: true }));
+
+        // Resumed on the other one.
+        set(&mac, Setting::Paused, false);
+        assert_eq!(pass_on(&from_mac, &pc), 1);
+        assert!(!pc.paused());
+        nearly_across(&mac);
+        assert!(mac.on_local_input(out));
+    }
+
+    #[test]
+    fn a_setting_changed_while_apart_arrives_with_the_next_connection() {
+        let (mac, _) = connected(true);
+        let (pc, from_pc) = connected(true);
+        mac.on_disconnect();
+        set(&mac, Setting::Clipboard, false);
+        let (tx, from_mac) = crossbeam_channel::unbounded();
+        mac.on_connect(Peer { can_pin: true, name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        pass_on(&from_mac, &pc);
+        assert!(!pc.cfg.read().unwrap().clipboard);
+        assert!(!pc.paused() && from_pc.is_empty());
+        assert_eq!(pc.status().about.map(|a| a.version).as_deref(), Some(update::VERSION));
+    }
+
+    #[test]
+    fn a_request_to_update_reaches_the_other_computer_once() {
+        let (core, rx) = connected(true);
+        let mut cfg = core.cfg.read().unwrap().clone();
+        for restart in [false, true] {
+            cfg.update_request = Some(crate::config::UpdateRequest { restart, at: 1 });
+            core.reload(cfg.clone());
+            core.reload(cfg.clone());
+            let sent: Vec<Msg> = rx.try_iter().collect();
+            assert_eq!(sent, [Msg::Link(if restart { Link::Restart } else { Link::Update })]);
+        }
+        let ready = Some(Progress { step: update::Step::Ready, version: "9.9.9".into(), ..Default::default() });
+        core.set_progress(ready.clone());
+        core.set_progress(ready.clone());
+        let about = About { version: update::VERSION.into(), update: ready };
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Msg::Link(Link::About(about))]);
     }
 
     // Simulate a peer that keeps its connection open but never hands back.
@@ -1425,6 +1604,7 @@ mod tests {
         assert_eq!(old.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
         let (tx, fresh) = crossbeam_channel::unbounded();
         core.on_connect(Peer { can_pin: true, name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        assert!(matches!(fresh.try_recv(), Ok(Msg::Link(_))), "its introduction");
         assert!(fresh.is_empty());
     }
 

@@ -13,7 +13,7 @@
 - **Crossing** is instant, with a small gap between the screens: just touching the edge or sliding along it keeps you where you are. Update both computers to get this in both directions.
 - **Sidecar** adds an iPad as a display of your Mac. Drag it to line it up with your other screens. The iPad needs no separate app.
 - **Clipboard** shares copied text. The two sliders adjust incoming pointer and scrolling speed on this computer.
-- **Menu bar** or **Tray icon** keeps the panel handy. Reopen MagicInput from Applications or the Start menu if you hide the icon. The power button turns sharing and startup at login on or off.
+- **Menu bar** or **Tray icon** keeps the panel handy. Reopen MagicInput from Applications or the Start menu if you hide the icon.
 - To stop sharing on this computer, right-click the icon and choose **Quit MagicInput** on Mac or **Exit MagicInput** on Windows. Reopen the app to resume. Quitting preserves your pairing and start-at-login setting.
 
 A deliberate local mouse movement or click returns control to that computer. Typing doesn’t, so you can use the Mac’s keyboard together with the PC’s mouse, or the reverse. When that mouse crosses back, the keyboard follows it. Click or move the local mouse to bring the keyboard back. If a computer has no keyboard, clicking a text field with its mouse lets you type there with the other computer’s keyboard. After you use a local keyboard, clicking no longer moves the other one. Keyboards then only follow a pointer that crosses. To keep each keyboard on its own computer in both cases, set `keyboard_follows_click = false` in the configuration file on both computers.
@@ -31,6 +31,16 @@ For a Logitech mouse plugged into your Windows PC, select **Mouse & trackpad** o
 While anything is pinned, automatic edge switching and keyboard sharing by click pause on both computers. Unselected inputs stay local. The receiving computer can still use its own devices. Pinning alone does not copy the clipboard or move AirDrop files.
 
 Each choice applies to the whole group on that computer. Two mice attached to the same PC travel together. Trackpads support movement, clicks, dragging and scrolling. MagicInput sends desktop events. The other computer won't see a new Bluetooth or USB device or receive native multi-finger gestures such as pinch to zoom.
+
+## Pause, update and restart both computers
+
+The button at the top of the panel pauses sharing on both computers. The pointer and keyboard go home and nothing crosses over until you press play on either one. They stay connected in the meantime.
+
+When there's a new version, **Update both** gets it ready on both computers. Nothing stops while it downloads. **Restart both** installs it, and they reconnect within seconds. If one of them can't update, the other still does, and **Try again** works from either side.
+
+Both computers need this version for that. An older one keeps working, but updates separately, and only its crossings are paused.
+
+To turn MagicInput off completely, right-click its icon and choose **Turn Off and Don’t Start at Login** (**at Sign-in** on Windows). **Quit** stops it until you open it again or sign in.
 
 ## If the pointer gets stuck
 

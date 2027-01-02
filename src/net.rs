@@ -885,8 +885,17 @@ fn write_msg(stream: &mut TcpStream, noise: &mut TransportState, msg: &Msg) -> R
 const PIN_CAPABILITY: &[u8] = b"pin1";
 /// Follows a `Leave` whose pointer crossed the edge. Older peers ignore it, like the above.
 const EDGE_MARK: &[u8] = b"edge";
+/// Follows a `Ping` that carries a `Link`, for the same reason. Nothing to negotiate: a new
+/// message type of its own would end the session with an older peer.
+const LINK_MARK: &[u8] = b"link";
 
 fn encode_msg(msg: &Msg) -> Res<Vec<u8>> {
+    if let Msg::Link(link) = msg {
+        let mut plain = postcard::to_stdvec(&Msg::Ping)?;
+        plain.extend_from_slice(LINK_MARK);
+        plain.extend(postcard::to_stdvec(link)?);
+        return Ok(plain);
+    }
     let mut plain = postcard::to_stdvec(msg)?;
     if matches!(msg, Msg::Hello { .. }) {
         plain.extend_from_slice(PIN_CAPABILITY);
@@ -911,6 +920,10 @@ fn decode_msg(plain: &[u8]) -> Res<Msg> {
     let (mut msg, extra) = postcard::take_from_bytes(plain)?;
     if let Msg::Leave { edge, .. } = &mut msg {
         *edge = extra == EDGE_MARK;
+    } else if matches!(msg, Msg::Ping)
+        && let Some(Ok(link)) = extra.strip_prefix(LINK_MARK).map(postcard::from_bytes)
+    {
+        msg = Msg::Link(link);
     }
     Ok(msg)
 }
@@ -1018,6 +1031,23 @@ mod tests {
     }
 
     #[test]
+    fn older_versions_take_link_messages_for_a_ping() {
+        use crate::proto::{About, Link, Setting};
+        let about = About { version: "1.2.3".into(), update: Some(Default::default()) };
+        for link in [Link::About(about), Link::Settings(vec![(Setting::Paused, true, 7)]), Link::Update, Link::Restart] {
+            let bytes = encode_msg(&Msg::Link(link.clone())).unwrap();
+            assert_eq!(decode_msg(&bytes).unwrap(), Msg::Link(link));
+            // How 0.11.2 and earlier decode it.
+            assert_eq!(postcard::take_from_bytes::<Msg>(&bytes).unwrap().0, Msg::Ping);
+        }
+        // And a message only a later version knows.
+        let mut unknown = postcard::to_stdvec(&Msg::Ping).unwrap();
+        unknown.extend_from_slice(b"link\x7f\x01");
+        assert_eq!(decode_msg(&unknown).unwrap(), Msg::Ping);
+        assert_eq!(decode_msg(&encode_msg(&Msg::Ping).unwrap()).unwrap(), Msg::Ping);
+    }
+
+    #[test]
     fn pinning_is_negotiated_and_returned_over_the_encrypted_connection() {
         use crate::config::InputRequest;
         use crate::core::LocalEvent;
@@ -1056,6 +1086,7 @@ mod tests {
                 cfg.input_request = Some(InputRequest { ticket, send, return_all: false });
                 core.reload(cfg.clone());
                 assert!(core.on_local_input(LocalEvent::Key { hid: 4, down: true }));
+                assert_eq!(read_msg(&mut peer, &mut noise).unwrap(), Msg::Ping, "its introduction, as 0.11.2 reads it");
                 assert_eq!(read_msg(&mut peer, &mut noise).unwrap(), Msg::Pin(send));
                 assert_eq!(read_msg(&mut peer, &mut noise).unwrap(), Msg::Key { hid: 4, down: true });
                 write_msg(&mut peer, &mut noise, &Msg::ReturnInputs).unwrap();

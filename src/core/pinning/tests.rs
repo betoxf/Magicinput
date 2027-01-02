@@ -160,6 +160,7 @@ fn disconnect_during_a_drag_releases_everything_and_cannot_replay_a_saved_pin() 
     for can_pin in [false, true] {
         let (tx, rx) = crossbeam_channel::unbounded();
         owner.on_connect(Peer { can_pin, name: "New".into(), os: Os::Mac, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Link(_))), "its introduction");
         owner.reload(stale.clone());
         assert_eq!(owner.status().input_ticket.is_some(), can_pin);
         if !can_pin {
