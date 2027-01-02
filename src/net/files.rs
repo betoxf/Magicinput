@@ -6,8 +6,8 @@ use std::collections::HashSet;
 
 use super::*;
 use crate::platform::Clip;
-use crate::proto::{Carry, Link, Purpose};
-use crate::ui::Panel;
+use crate::proto::{Carry, Device, Link, Purpose, Side};
+use crate::ui::{Panel, Talk};
 
 /// Copies travel as soon as the pointer crosses, whether they get pasted or not. Anything
 /// bigger has to be dragged.
@@ -76,17 +76,6 @@ impl Batch {
 /// Send a batch to the other computer. `linked`: it's on 0.12 or later; an older one takes
 /// dropped files one by one, like AirDrops. Returns whether it has all of them.
 pub fn send(addr: SocketAddr, code: &str, purpose: Purpose, batch: Batch, linked: bool, progress: &mut dyn FnMut(f64)) -> Res<bool> {
-    let connect = || -> Res<(TcpStream, TransportState)> {
-        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
-        stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(FILE_TIMEOUT))?;
-        stream.set_write_timeout(Some(FILE_TIMEOUT))?;
-        let mut noise = secure(&mut stream, code, true)?;
-        match read_msg(&mut stream, &mut noise)? {
-            Msg::Hello { version: PROTOCOL_VERSION, .. } => Ok((stream, noise)),
-            _ => Err("expected hello".into()),
-        }
-    };
     if !linked {
         if purpose != Purpose::Drop {
             return Ok(false);
@@ -94,7 +83,7 @@ pub fn send(addr: SocketAddr, code: &str, purpose: Purpose, batch: Batch, linked
         let count = batch.0.len() as f64;
         for (i, (_, _, source)) in batch.0.into_iter().enumerate() {
             let Source::File(path) = source else { continue };
-            let (mut stream, mut noise) = connect()?;
+            let (mut stream, mut noise) = connect(addr, code)?;
             if !offer_file(&mut stream, &mut noise, &path, true, 0)? {
                 return Ok(false);
             }
@@ -102,14 +91,30 @@ pub fn send(addr: SocketAddr, code: &str, purpose: Purpose, batch: Batch, linked
         }
         return Ok(true);
     }
-    let (mut stream, mut noise) = connect()?;
+    let (mut stream, mut noise) = connect(addr, code)?;
     carry(&mut stream, &mut noise, purpose, batch, progress)
 }
 
+fn connect(addr: SocketAddr, code: &str) -> Res<(TcpStream, TransportState)> {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(FILE_TIMEOUT))?;
+    stream.set_write_timeout(Some(FILE_TIMEOUT))?;
+    let mut noise = secure(&mut stream, code, true)?;
+    match read_msg(&mut stream, &mut noise)? {
+        Msg::Hello { version: PROTOCOL_VERSION, .. } => Ok((stream, noise)),
+        _ => Err("expected hello".into()),
+    }
+}
+
 fn carry(stream: &mut TcpStream, noise: &mut TransportState, purpose: Purpose, batch: Batch, progress: &mut dyn FnMut(f64)) -> Res<bool> {
+    deliver(stream, noise, |files| Link::Carry(Carry { purpose, files }), batch, progress)
+}
+
+fn deliver(stream: &mut TcpStream, noise: &mut TransportState, opening: impl Fn(Vec<(String, u64)>) -> Link, batch: Batch, progress: &mut dyn FnMut(f64)) -> Res<bool> {
     let total = batch.size().max(1) as f64;
     let files = batch.0.iter().map(|(name, size, _)| (name.clone(), *size)).collect();
-    write_msg(stream, noise, &Msg::Link(Link::Carry(Carry { purpose, files })))?;
+    write_msg(stream, noise, &Msg::Link(opening(files)))?;
     let Msg::Answer { accept } = read_msg(stream, noise)? else {
         return Err("expected an answer".into());
     };
@@ -168,12 +173,21 @@ pub(super) fn receive(stream: &mut TcpStream, noise: &mut TransportState, carry:
         let dir = crate::shot::own_folder();
         std::fs::create_dir_all(&dir)?;
         let paths = save(stream, noise, &carry.files, &dir, &mut |_| {})?;
-        panel.say(&serde_json::json!({ "t": "shot", "path": paths.first() }));
+        panel.say(&serde_json::json!({ "t": "shot", "kind": "screenshot", "paths": paths }));
         return Ok(());
     }
+    land(stream, noise, &carry, None, &mut panel, core)
+}
+
+/// Save files to Downloads, where the panel shows them landing. `from`: the Apple device they came
+/// from, if that's known.
+fn land(stream: &mut TcpStream, noise: &mut TransportState, carry: &Carry, from: Option<&str>, panel: &mut Panel, core: &Core) -> Res<()> {
+    // What came by AirDrop arrives like on an iPhone, from the top.
+    let airdrop = carry.purpose == Purpose::AirDropped;
+    let side = if airdrop { Some(Side::Top) } else { core.peer_side() };
     let dir = directories::UserDirs::new().and_then(|d| d.download_dir().map(Path::to_path_buf)).ok_or("no Downloads folder")?;
     let names: Vec<&str> = carry.files.iter().map(|f| f.0.split('/').next().unwrap_or_default()).collect();
-    panel.say(&serde_json::json!({ "t": "arriving", "name": names.first(), "count": names.iter().collect::<HashSet<_>>().len(), "side": core.peer_side() }));
+    panel.say(&serde_json::json!({ "t": "arriving", "name": names.first(), "count": names.iter().collect::<HashSet<_>>().len(), "side": side, "airdrop": airdrop, "from": from }));
     let saved = save(stream, noise, &carry.files, &dir, &mut |p| {
         panel.say(&serde_json::json!({ "t": "progress", "v": p }));
     });
@@ -233,6 +247,188 @@ fn save(stream: &mut TcpStream, noise: &mut TransportState, files: &[(String, u6
     })();
     let _ = std::fs::remove_dir_all(&part);
     saved
+}
+
+/// Whether the other end has said something, or left.
+fn speaks(stream: &TcpStream, wait: Duration) -> bool {
+    let _ = stream.set_read_timeout(Some(wait));
+    let silent = matches!(stream.peek(&mut [0]), Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut));
+    let _ = stream.set_read_timeout(Some(FILE_TIMEOUT));
+    !silent
+}
+
+/// Mac: files that a nearby Apple device offers the PC. First the question, then the files.
+#[cfg_attr(windows, allow(dead_code))]
+pub struct Offering {
+    stream: TcpStream,
+    noise: TransportState,
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+impl Offering {
+    pub fn new(addr: SocketAddr, code: &str, from: &str, names: &[String], known: bool) -> Res<Offering> {
+        let (mut stream, mut noise) = connect(addr, code)?;
+        let names = names.iter().take(MAX_FILES).cloned().collect();
+        write_msg(&mut stream, &mut noise, &Msg::Link(Link::Offered { from: from.into(), names, known }))?;
+        Ok(Offering { stream, noise })
+    }
+
+    /// Wait for the answer, as long as `still` says someone wants it.
+    pub fn wait(mut self, still: impl Fn() -> bool) -> Res<Option<Offering>> {
+        while !speaks(&self.stream, Duration::from_millis(100)) {
+            if !still() {
+                return Ok(None);
+            }
+        }
+        match read_msg(&mut self.stream, &mut self.noise)? {
+            Msg::Answer { accept } => Ok(accept.then_some(self)),
+            _ => Err("expected an answer".into()),
+        }
+    }
+
+    pub fn send(&mut self, paths: &[PathBuf]) -> Res<()> {
+        let batch = Batch::of_files(paths, None)?;
+        if carry(&mut self.stream, &mut self.noise, Purpose::AirDropped, batch, &mut |_| {})? { Ok(()) } else { Err("the PC didn't take the files".into()) }
+    }
+}
+
+/// PC: the other half. Whoever uses it is asked at the top of the screen, or only told about a
+/// `known` device.
+pub(super) fn offered(stream: &mut TcpStream, noise: &mut TransportState, from: &str, names: &[String], known: bool, core: &'static Core) -> Res<()> {
+    const DECIDE: Duration = Duration::from_secs(90);
+    const PATIENCE: Duration = Duration::from_secs(600);
+    let asked = Instant::now();
+    let mut accept = known && !core.paused();
+    let talk = if core.paused() { None } else { Talk::open(&serde_json::json!({ "t": "offered", "from": from, "names": names, "known": known })) };
+    while let Some(talk) = &talk
+        && !known
+        && asked.elapsed() < DECIDE
+    {
+        // Taken back on the phone.
+        if speaks(stream, Duration::from_millis(80)) {
+            return Ok(());
+        }
+        match talk.heard() {
+            Ok(v) => {
+                accept = v["accept"] == true;
+                break;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(_) => break,
+        }
+    }
+    info!("{from} offered {} item(s) with AirDrop: {}", names.len(), if known { "a known device" } else if accept { "accepted" } else { "not accepted" });
+    write_msg(stream, noise, &Msg::Answer { accept })?;
+    if !accept {
+        return Ok(());
+    }
+    // The Mac has to get them from the phone first.
+    while !speaks(stream, Duration::from_secs(1)) {
+        if asked.elapsed() > PATIENCE {
+            return Err("the files never came".into());
+        }
+    }
+    let Msg::Link(Link::Carry(carry)) = read_msg(stream, noise)? else { return Err("expected files".into()) };
+    write_msg(stream, noise, &Msg::Answer { accept: carry.files.len() <= MAX_FILES })?;
+    if carry.files.len() > MAX_FILES {
+        return Ok(());
+    }
+    let mut panel = Panel::connect();
+    drop(talk);
+    land(stream, noise, &carry, Some(from), &mut panel, core)
+}
+
+/// PC: hand files to the Mac for AirDrop, hear who's nearby, and say who gets them. Ends when
+/// `choices` is gone or the Mac's AirDrop window is.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn airdrop(addr: SocketAddr, code: &str, batch: Batch, heard: &mut dyn FnMut(Link), choices: &std::sync::mpsc::Receiver<String>) -> Res<()> {
+    let (mut stream, mut noise) = connect(addr, code)?;
+    if !deliver(&mut stream, &mut noise, Link::AirDrop, batch, &mut |_| {})? {
+        return Err("the Mac didn't take the files".into());
+    }
+    loop {
+        match choices.try_recv() {
+            Ok(name) => write_msg(&mut stream, &mut noise, &Msg::Link(Link::Choice(name)))?,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(_) => return Ok(()),
+        }
+        if speaks(&stream, Duration::from_millis(80)) {
+            match read_msg(&mut stream, &mut noise) {
+                Ok(Msg::Link(link @ (Link::Nearby(_) | Link::Look(_)))) => heard(link),
+                _ => return Ok(()),
+            }
+        }
+    }
+}
+
+/// Mac: the other half. The panel process opens the AirDrop window and looks into it.
+pub(super) fn pass_on(stream: &mut TcpStream, noise: &mut TransportState, files: &[(String, u64)], core: &'static Core) -> Res<()> {
+    stream.set_read_timeout(Some(FILE_TIMEOUT))?;
+    stream.set_write_timeout(Some(FILE_TIMEOUT))?;
+    let accept = cfg!(target_os = "macos") && !core.paused() && files.len() <= MAX_FILES;
+    write_msg(stream, noise, &Msg::Answer { accept })?;
+    if !accept {
+        return Ok(());
+    }
+    let dir = passing_folder()?;
+    let paths = save(stream, noise, files, &dir, &mut |_| {})?;
+    #[cfg(target_os = "macos")]
+    let paths = for_airdrop(paths);
+    let talked = (|| -> Res<()> {
+        let mut talk = Talk::open(&serde_json::json!({ "t": "airdrop", "paths": paths })).ok_or("the panel isn't there")?;
+        loop {
+            match talk.heard() {
+                Ok(v) if v["look"].is_string() => write_msg(stream, noise, &Msg::Link(Link::Look(v["look"].as_str().unwrap_or_default().into())))?,
+                Ok(v) => write_msg(stream, noise, &Msg::Link(Link::Nearby(serde_json::from_value::<Vec<Device>>(v["devices"].clone())?)))?,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => return Ok(()),
+            }
+            if speaks(stream, Duration::from_millis(80)) {
+                match read_msg(stream, noise) {
+                    Ok(Msg::Link(Link::Choice(name))) => talk.say(&serde_json::json!({ "t": "choice", "name": name })),
+                    // The PC's window was closed.
+                    _ => return Ok(()),
+                };
+            }
+        }
+    })();
+    // AirDrop may still be reading them.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(300));
+        let _ = std::fs::remove_dir_all(dir);
+    });
+    talked
+}
+
+/// AirDrop sends nothing of a folder but its name when a program asks for it. So folders go zipped.
+#[cfg(target_os = "macos")]
+pub fn for_airdrop(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let zipped = |folder: &Path| {
+        let mut name = folder.file_name()?.to_os_string();
+        name.push(".zip");
+        let zip = passing_folder().ok()?.join(name);
+        let done = std::process::Command::new("/usr/bin/ditto").args(["-c", "-k", "--norsrc", "--keepParent"]).arg(folder).arg(&zip).status();
+        done.is_ok_and(|s| s.success()).then_some(zip)
+    };
+    paths.into_iter().map(|p| if p.is_dir() { zipped(&p).unwrap_or(p) } else { p }).collect()
+}
+
+/// A new folder for files that only pass through this Mac. Whatever was left behind goes.
+pub fn passing_folder() -> Res<PathBuf> {
+    let all = passing_folders().ok_or("no cache folder")?;
+    for old in std::fs::read_dir(&all).into_iter().flatten().flatten() {
+        let age = old.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
+        if age.is_some_and(|a| a > Duration::from_secs(86_400)) {
+            let _ = std::fs::remove_dir_all(old.path());
+        }
+    }
+    let dir = all.join(crate::config::new_id());
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+pub fn passing_folders() -> Option<PathBuf> {
+    Some(directories::ProjectDirs::from("", "", "magicinput")?.cache_dir().join("passing"))
 }
 
 /// Where copied files wait to be pasted. The last few copies stay, in case one is being pasted
@@ -306,6 +502,22 @@ mod tests {
         drop((sb, b));
         let (sent, seen) = sender.join().unwrap();
         (sent, saved, seen)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn folders_go_to_airdrop_zipped() {
+        let from = folder();
+        std::fs::create_dir(from.join("Trip ñ")).unwrap();
+        std::fs::write(from.join("Trip ñ/a.txt"), "hi").unwrap();
+        std::fs::write(from.join("b.txt"), "there").unwrap();
+        let ready = for_airdrop(vec![from.join("Trip ñ"), from.join("b.txt")]);
+        assert_eq!(ready[1], from.join("b.txt"));
+        assert_eq!(ready[0].file_name().unwrap(), "Trip ñ.zip");
+        let listed = std::process::Command::new("/usr/bin/zipinfo").arg("-1").arg(&ready[0]).output().unwrap();
+        assert_eq!(listed.stdout.iter().filter(|b| **b == b'\n').count(), 2, "the folder and its file");
+        std::fs::remove_dir_all(ready[0].parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(from).unwrap();
     }
 
     #[test]

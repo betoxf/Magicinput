@@ -1,7 +1,7 @@
 //! OS-specific input capture and injection. Each backend exposes the same free functions:
 //! `init`, `run_capture`, `cleanup`, `displays`, `displays_asleep`, `warp`, `grab_begin`, `grab_end`,
 //! `inject_move`, `inject_button`, `inject_wheel`, `inject_key`, `idle_ms`, `reveal`,
-//! `note_press`, `dragging_files`, `composed`, and for screenshots `may_record_screen` (Mac) or `picture_of_screen`
+//! `note_press`, `dragging_files`, `composed`, `airdrop` (Mac), and for screenshots `may_record_screen` (Mac) or `picture_of_screen`
 //! (Windows).
 
 use std::sync::OnceLock;
@@ -15,6 +15,16 @@ pub enum Clip {
     /// As a PNG.
     Picture(Vec<u8>),
     Files(Vec<std::path::PathBuf>),
+}
+
+/// Where something from the other computer may go (Mac only).
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(windows, allow(dead_code))]
+pub struct Arriving {
+    /// On to nearby iPhones, iPads and Macs: it comes from a PC, which has no Universal Clipboard.
+    pub share: bool,
+    /// In place of what an iPhone offers: it was copied just now, while that computer was in use.
+    pub newest: bool,
 }
 
 static CORE: OnceLock<Core> = OnceLock::new();

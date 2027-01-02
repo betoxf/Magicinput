@@ -1,19 +1,31 @@
-//! A screenshot of the other computer, shown in the corner like one of our own.
+//! The corner: a screenshot of the other computer, shown like one of our own, or files that can go
+//! on from here, to an iPhone with AirDrop or to the PC.
 
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::net::files::{self, Batch};
+use crate::proto::Purpose;
 
 const HTML: &str = include_str!("shot.html");
 /// The widest a picture is shown, in points (`max-width` in the page).
 const WIDTH: f64 = 190.0;
+
+/// Where the button sends what's shown.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Give {
+    AirDrop,
+    Peer,
+}
 
 pub struct Corner {
     window: Option<(Window, WebView)>,
     ready: bool,
     waiting: Option<String>,
     /// What's shown, for a click or a drag.
-    path: PathBuf,
+    paths: Vec<PathBuf>,
+    screenshot: bool,
+    give: Option<Give>,
     /// The small picture under the pointer while it's dragged.
     picture: Vec<u8>,
     dragging: bool,
@@ -21,7 +33,7 @@ pub struct Corner {
 
 impl Corner {
     pub fn new() -> Corner {
-        Corner { window: None, ready: false, waiting: None, path: PathBuf::new(), picture: Vec::new(), dragging: false }
+        Corner { window: None, ready: false, waiting: None, paths: Vec::new(), screenshot: false, give: None, picture: Vec::new(), dragging: false }
     }
 
     pub fn active(&self) -> bool {
@@ -29,27 +41,44 @@ impl Corner {
     }
 
     /// Something the service said. Whether it was meant for us.
-    pub fn hear(&mut self, v: &Value, target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>) -> bool {
+    pub fn hear(&mut self, v: &Value, target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>, st: &Option<status::Status>) -> bool {
         match v["t"].as_str().unwrap_or("") {
             // The shortcut was just pressed: have the page ready by the time the picture comes.
             "shot_soon" => self.prepare(target, proxy),
             "shot" => {
-                let Ok(path) = PathBuf::deserialize(&v["path"]) else { return true };
+                let paths: Vec<PathBuf> = Vec::deserialize(&v["paths"]).unwrap_or_default();
+                let Some(path) = paths.first().cloned() else { return true };
+                let kind = v["kind"].clone();
+                // Files are here to go somewhere. There's nothing else to do with them.
+                if kind != "screenshot" && gives(&kind, st).is_none() {
+                    return true;
+                }
                 let p = proxy.clone();
                 std::thread::spawn(move || {
                     let video = is_video(&path);
                     // As sharp as the screen: a Mac's has two pixels to a point.
                     let width = (WIDTH * if cfg!(windows) { platform::pointer_scale() } else { 2.0 }) as u32;
-                    let message = json!({ "t": "shot_shown", "path": path, "thumb": thumb(&path, width), "video": video });
+                    let message = json!({ "t": "shot_shown", "kind": kind, "paths": paths, "thumb": thumb(&path, width), "video": video });
                     let _ = p.send_event(UserEvent::Files(message));
                 });
             }
             "shot_shown" => {
                 self.prepare(target, proxy);
-                self.path = PathBuf::deserialize(&v["path"]).unwrap_or_default();
+                self.paths = Vec::deserialize(&v["paths"]).unwrap_or_default();
+                self.screenshot = v["kind"] == "screenshot";
+                self.give = gives(&v["kind"], st);
                 self.picture = v["thumb"].as_str().and_then(picture_of).unwrap_or_else(|| include_bytes!("../../assets/tray.png").to_vec());
-                self.tell(format!("arrive({})", json!({ "thumb": v["thumb"], "video": v["video"] })));
+                let name = self.paths.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+                let button = self.give.map(|g| if g == Give::AirDrop { "AirDrop" } else { "Send to PC" });
+                let what = json!({ "thumb": v["thumb"], "video": v["video"], "name": name, "count": self.paths.len(), "button": button, "quiet": self.screenshot });
+                self.tell(format!("arrive({what})"));
             }
+            #[cfg(target_os = "macos")]
+            "shot_packed" => {
+                let opened = platform::airdrop(&Vec::<PathBuf>::deserialize(&v["paths"]).unwrap_or_default());
+                self.tell(format!("given({opened})"));
+            }
+            "shot_given" => self.tell(format!("given({})", v["v"])),
             "shot_dropped" => {
                 self.dragging = false;
                 if v["v"] == true {
@@ -66,7 +95,7 @@ impl Corner {
     }
 
     /// Something the page said. Whether it was meant for us.
-    pub fn answer(&mut self, t: &str, v: &Value, proxy: &EventLoopProxy<UserEvent>) -> bool {
+    pub fn answer(&mut self, t: &str, v: &Value, proxy: &EventLoopProxy<UserEvent>, st: &Option<status::Status>) -> bool {
         match t {
             "shot_ready" => {
                 self.ready = true;
@@ -94,7 +123,7 @@ impl Corner {
                     let _ = p.send_event(UserEvent::Files(json!({ "t": "shot_dropped", "v": dropped })));
                 };
                 let failed = ended.clone();
-                let (files, picture) = (drag::DragItem::Files(vec![self.path.clone()]), drag::Image::Raw(self.picture.clone()));
+                let (files, picture) = (drag::DragItem::Files(self.paths.clone()), drag::Image::Raw(self.picture.clone()));
                 let over = move |result, _| ended(matches!(result, drag::DragResult::Dropped));
                 // Windows comes back from this once the file has been let go.
                 if let Err(e) = drag::start_drag(w, files, picture, over, drag::Options::default()) {
@@ -102,11 +131,43 @@ impl Corner {
                     failed(false);
                 }
             }
-            "shot_open" => open_url(&self.path.to_string_lossy()),
+            "shot_give" => match self.give {
+                #[cfg(target_os = "macos")]
+                Some(Give::AirDrop) => {
+                    let (paths, p) = (self.paths.clone(), proxy.clone());
+                    std::thread::spawn(move || {
+                        let paths = files::for_airdrop(paths);
+                        let _ = p.send_event(UserEvent::Files(json!({ "t": "shot_packed", "paths": paths })));
+                    });
+                }
+                Some(Give::Peer) => self.send(proxy, st),
+                _ => {}
+            },
+            // Only a picture we took is safe to open just like that.
+            "shot_open" => match self.paths.first() {
+                Some(path) if self.screenshot => open_url(&path.to_string_lossy()),
+                Some(path) => platform::reveal(path),
+                None => {}
+            },
             "shot_gone" => *self = Corner::new(),
             _ => return false,
         }
         true
+    }
+
+    fn send(&self, proxy: &EventLoopProxy<UserEvent>, st: &Option<status::Status>) {
+        let address = st.as_ref().and_then(|s| s.peer_address.as_ref()?.parse().ok());
+        let linked = st.as_ref().is_some_and(|s| s.about.is_some());
+        let (paths, p) = (self.paths.clone(), proxy.clone());
+        std::thread::spawn(move || {
+            let sent = address.ok_or("not connected".into()).and_then(|address| {
+                files::send(address, &Config::load().code, Purpose::Drop, Batch::of_files(&paths, None)?, linked, &mut |_| {})
+            });
+            if let Err(e) = &sent {
+                eprintln!("send from the corner: {e}");
+            }
+            let _ = p.send_event(UserEvent::Files(json!({ "t": "shot_given", "v": sent.unwrap_or(false) })));
+        });
     }
 
     fn prepare(&mut self, target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>) {
@@ -123,6 +184,17 @@ impl Corner {
             }
             _ => self.waiting = Some(script),
         }
+    }
+}
+
+/// A PC can't reach Apple devices by itself, and an iPhone can't reach a PC. This Mac does both.
+fn gives(kind: &Value, st: &Option<status::Status>) -> Option<Give> {
+    let pc = st.as_ref().is_some_and(|s| s.peer_os.as_deref() == Some("Windows"));
+    match kind.as_str()? {
+        _ if !cfg!(target_os = "macos") || !pc => None,
+        "airdropped" => Some(Give::Peer),
+        "screenshot" | "dropped" => Some(Give::AirDrop),
+        _ => None,
     }
 }
 
@@ -153,6 +225,13 @@ pub fn thumb(path: &Path, max: u32) -> Option<String> {
     url
 }
 
+/// A small PNG of a picture, which keeps what's see-through.
+#[cfg(target_os = "macos")]
+pub fn small(path: &Path, max: u32) -> Option<String> {
+    let done = Command::new("/usr/bin/sips").args(["-Z", &max.to_string()]).arg(path).output().ok()?.status.success();
+    if done { data_url("png", &std::fs::read(path).ok()?) } else { None }
+}
+
 #[cfg(windows)]
 pub fn thumb(path: &Path, max: u32) -> Option<String> {
     let kind = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -166,7 +245,7 @@ pub fn thumb(path: &Path, max: u32) -> Option<String> {
     }
 }
 
-fn data_url(kind: &str, bytes: &[u8]) -> Option<String> {
+pub fn data_url(kind: &str, bytes: &[u8]) -> Option<String> {
     use base64::Engine;
     Some(format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
@@ -210,6 +289,18 @@ fn smaller(png: &[u8], max: u32) -> Option<Vec<u8>> {
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header().ok()?.write_image_data(&out).ok()?;
     Some(made)
+}
+
+#[test]
+fn the_button_leads_to_the_other_side() {
+    let peer = |os: &str| Some(status::Status { peer_os: Some(os.into()), ..Default::default() });
+    let give = |kind: &str, os: &str| gives(&json!(kind), &peer(os));
+    let mac = |g| cfg!(target_os = "macos").then_some(g);
+    assert_eq!(give("airdropped", "Windows"), mac(Give::Peer));
+    assert_eq!(give("dropped", "Windows"), mac(Give::AirDrop));
+    assert_eq!(give("screenshot", "Windows"), mac(Give::AirDrop));
+    assert_eq!(give("dropped", "Mac"), None, "another Mac has AirDrop itself");
+    assert_eq!(gives(&json!("airdropped"), &None), None);
 }
 
 #[test]

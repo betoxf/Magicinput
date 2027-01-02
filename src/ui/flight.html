@@ -26,6 +26,8 @@
   #count { position: absolute; z-index: 2; top: -9px; right: -11px; min-width: 23px; height: 23px; padding: 0 6px; border-radius: 12px;
     background: #3b6cf6; color: #fff; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
   #folder { width: 88px; height: 72px; margin: -36px 0 0 -44px; filter: drop-shadow(0 0 18px rgba(170,205,255,.6)) drop-shadow(0 8px 14px rgba(8,16,48,.3)); }
+  #air { position: absolute; z-index: 2; right: -10px; bottom: -8px; width: 27px; height: 27px; border-radius: 50%; background: linear-gradient(180deg, #4cb4ff, #0a6cf5); box-shadow: 0 0 0 2px #fff; display: none; }
+  #air path { stroke: #fff; fill: none; stroke-width: 3.4; stroke-linecap: round; } #card.air #air { display: block; }
   #label { width: max-content; max-width: 230px; padding: 7px 14px; border-radius: 17px; background: var(--pill);
     box-shadow: 0 0 26px rgba(170,205,255,.45), 0 3px 12px rgba(8,16,48,.2); text-align: center; transition: opacity .22s; }
   #label.on { opacity: 1; }
@@ -40,7 +42,7 @@
   <path d="M4 12a7 7 0 0 1 7-7h17a7 7 0 0 1 5 2l5 5h35a7 7 0 0 1 7 7v38a7 7 0 0 1-7 7H11a7 7 0 0 1-7-7z" fill="#2f78d6"/>
   <path d="M4 24a6 6 0 0 1 6-6h64a6 6 0 0 1 6 6v33a7 7 0 0 1-7 7H11a7 7 0 0 1-7-7z" fill="url(#f)"/>
   <path d="M42 29v19M34 41l8 8 8-8" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity=".92"/></svg></div>
-<div id="card"><div class="paper fold" id="paper"></div><div id="count"></div></div>
+<div id="card"><div class="paper fold" id="paper"></div><div id="count"></div><svg id="air" viewBox="0 0 52 52"><path d="M21.7 31.2a6 6 0 1 1 8.6 0M18.3 35a11 11 0 1 1 15.4 0M15 38.8a16 16 0 1 1 22 0M26 27v.1"/></svg></div>
 <div id="label" role="status"><div id="what"></div><div id="who"></div></div>
 <script id="glsl" type="x-shader">
   precision highp float;
@@ -176,7 +178,7 @@
   function begin(s) {
     run++;
     way = { left: [-1, 0], right: [1, 0], top: [0, -1], bottom: [0, 1] }[s.side] || [1, 0];
-    receiving = false;
+    receiving = false; wordsAt = 104;
     now.middle = want.middle = s.middle; now.progress = want.progress = now.lost = now.rainbow = 0;
     for (const el of [$('card'), $('folder')]) { el.getAnimations().forEach(a => a.cancel()); el.style.opacity = 0; }
     $('label').classList.remove('on');
@@ -196,7 +198,7 @@
     $('paper').style.backgroundImage = '';
     $('paper').textContent = ext || (f.count > 1 ? '' : 'FILE');
     pictured = new Promise(r => gotPicture = r);
-    $('card').classList.toggle('many', f.count > 1);
+    $('card').classList.toggle('many', f.count > 1); $('card').classList.toggle('air', !!f.airdrop);
     $('count').textContent = f.count > 1 ? f.count : '';
   }
   // The small picture is made in the background and takes its place whenever it's ready.
@@ -276,13 +278,16 @@
     await wait(520);
     if (mine !== run) return;
     now.flash = .9; now.rainbow = .01;
+    // From the top or the bottom, everything lines up instead of sitting side by side.
+    const up = !way[0], rest = up ? at(128) : at(152, -26);
+    if (up) wordsAt = 206;
     say(f.count > 1 ? f.count + ' items' : f.name || 'A file', 'from ' + peer);
     const turn = way[0] * 14 || 8;
     landing = fly($('card'), [
       { transform: pose(at(0), .08, turn * 1.6), opacity: 0, offset: 0, easing: 'cubic-bezier(.12,.75,.3,1)' },
-      { transform: pose(at(60, -12), .75, turn * .4), opacity: 1, offset: .25, easing: 'cubic-bezier(.2,.8,.3,1)' },
-      { transform: pose(at(168, -34), 1.14, -turn * .6), offset: .68, easing: 'cubic-bezier(.4,0,.3,1)' },
-      { transform: pose(at(152, -26), 1, 0), offset: 1 },
+      { transform: pose(up ? at(52) : at(60, -12), .75, turn * .4), opacity: 1, offset: .25, easing: 'cubic-bezier(.2,.8,.3,1)' },
+      { transform: pose(up ? at(146) : at(168, -34), 1.14, -turn * .6), offset: .68, easing: 'cubic-bezier(.4,0,.3,1)' },
+      { transform: pose(rest, 1, 0), offset: 1 },
     ], 980);
   };
   window.landed = async f => {
@@ -292,21 +297,22 @@
     await landing;
     if (mine !== run) return;
     await Promise.race([pictured, wait(f.count > 1 ? 0 : 220)]);
+    const up = !way[0], spot = up ? at(232) : at(152, 46);
+    wordsAt = up ? 306 : 104;
     say(f.count > 1 ? f.count + ' items saved' : 'Saved', 'in Downloads');
-    const spot = at(152, 46);
-    wordsAt = 132;
+    if (!up) wordsAt = 132;
     fly($('folder'), [{ transform: pose([spot[0], spot[1] + 44], .6), opacity: 0 }, { transform: pose(spot), opacity: 1 }], 300, 'cubic-bezier(.2,.9,.3,1.25)');
     await wait(420);
     await fly($('card'), [
-      { transform: pose(at(152, -26)), offset: 0, easing: 'cubic-bezier(.3,0,.6,1)' },
-      { transform: pose(at(152, -44), 1.05), offset: .35, easing: 'cubic-bezier(.6,0,.9,.5)' },
-      { transform: pose(at(152, 40), .22), offset: 1 },
+      { transform: pose(up ? at(128) : at(152, -26)), offset: 0, easing: 'cubic-bezier(.3,0,.6,1)' },
+      { transform: pose(up ? at(112) : at(152, -44), 1.05), offset: .35, easing: 'cubic-bezier(.6,0,.9,.5)' },
+      { transform: pose(up ? at(228) : at(152, 40), .22), offset: 1 },
     ], 460);
     gone($('card')); now.flash = Math.max(now.flash, .3);
     $('folder').animate([{ transform: pose(spot) }, { transform: pose(spot, 1.04, 0, 1.12) }, { transform: pose(spot, 1, 0, .95) }, { transform: pose(spot) }], { duration: 340 });
     send('flight_landed');
     await finish(800, 'flight_over');
-    wordsAt = 104; receiving = false;
+    receiving = false;
   };
   window.lost = async () => { receiving = false; await landing; gone($('card')); now.lost = 1; say('It didn’t make it across', 'from ' + peer); finish(2600, 'flight_over'); };
   // Compile the light before anyone needs it.

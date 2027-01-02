@@ -139,6 +139,10 @@ pub struct Config {
     pub has_keyboard: bool,
     /// Where files AirDropped to this Mac go (Mac only).
     pub airdrop: AirDrop,
+    /// The Apple Account (as a hash) whose devices see the PC in AirDrop (Mac only).
+    pub airdrop_account: Option<String>,
+    /// Those of them that may send to the PC without asking, as hashes of what only they know.
+    pub airdrop_devices: Vec<String>,
     /// Arrangement from the settings window; `None` = auto / `peer_side`.
     pub layout: Option<Layout>,
     /// When `layout` last changed (unix ms), so both computers keep the newest.
@@ -178,6 +182,8 @@ impl Default for Config {
             input_request: None,
             has_keyboard: false,
             airdrop: AirDrop::Auto,
+            airdrop_account: None,
+            airdrop_devices: Vec::new(),
             layout: None,
             layout_time: 0,
             license: String::new(),

@@ -39,7 +39,7 @@ After the handshake both sides exchange `Hello` (name, OS, protocol version, scr
 | `Enter { ratio, side }` / `Leave { ratio }` | Control crosses over / back, at a position along the edge. A `Leave` caused by the pointer crossing the edge, not by the target's own mouse, carries an `edge` suffix after the postcard value, which older readers ignore. |
 | `Move { dx, dy, t }` | Relative pointer movement in logical points, with the sender's timestamp. |
 | `Button`, `Wheel`, `Key { hid }` | Clicks, scrolling (Windows wheel units), keys as USB HID usages. |
-| `Clipboard { text }` | Copied text, sent when control moves. |
+| `Clipboard { text }` | Copied text, sent when control moves, and by a controlled computer as soon as something is copied there. A controlling Mac also sends what a nearby Apple device offers through Universal Clipboard. |
 | `Focus` | The sender was clicked with its own mouse, or its pointer just came back over the edge: send your keys here. |
 | `Pin` | The sender is dedicating the named input groups to the receiver. An empty selection releases them. |
 | `ReturnInputs` | Stop lending inputs. Either computer can end pinning, and only the source can start it. |
@@ -47,6 +47,8 @@ After the handshake both sides exchange `Hello` (name, OS, protocol version, scr
 | `Ping` | Keep-alive every second when idle; a silent link is dropped after 5 s. |
 | `Link` | Looking after both computers from either one: `About` (version and update progress), `Settings` (pause and the other shared settings, each with the time it changed; the newest wins), `Update`, `Restart` and `Screenshot`. `Carry` opens a file connection. |
 | `Offer`, `Answer`, `Data`, `Received` | A file AirDropped to the Mac, on a connection of its own (opened with `Offer` instead of a hello, so a big file never holds up the pointer). The PC takes it if the Mac's user is working on the PC, or if the PC was used more recently; the Mac removes its copy after `Received`. Between two Macs files are only offered with `airdrop = "always"`, since each Mac receives AirDrop itself. |
+| `Link::Offered`, then `Link::Carry` | Mac to PC: a nearby Apple device chose the PC in AirDrop (`src/circle.rs` plays the receiving device). Answered by whoever uses the PC, then the files follow on the same connection. |
+| `Link::AirDrop`, `Look`, `Nearby`, `Choice` | PC to Mac: files for AirDrop. The Mac opens its AirDrop window, reports who's in it, and clicks on the one the PC chooses. |
 
 Pinning is an optional protocol 7 extension. The encrypted `Hello` carries a `pin1` suffix after the postcard value. Existing readers ignore trailing bytes. The new message variants follow all existing variants, and the service uses them only with a peer that advertised the extension.
 

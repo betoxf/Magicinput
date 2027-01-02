@@ -10,7 +10,12 @@ use std::process::Command;
 use std::time::Duration;
 
 mod flight;
+mod share;
 mod shot;
+mod talk;
+#[cfg(target_os = "macos")]
+pub use flight::airdrop_stays;
+pub use talk::Talk;
 pub use flight::{Panel, files_gone, files_near_edge, screenshot_soon};
 
 use serde::Deserialize;
@@ -184,16 +189,29 @@ pub fn run(background: bool) {
                 let p = p.clone();
                 // Files on their way keep their connection for as long as it takes.
                 std::thread::spawn(move || {
+                    let Ok(back) = s.try_clone() else { return };
+                    let mut talk = None;
                     for line in BufReader::new(s.take(16 << 20)).lines().map_while(Result::ok) {
                         let event = match line.trim() {
                             "show" => UserEvent::Show,
                             "exit" => std::process::exit(0),
-                            line => match serde_json::from_str(line) {
-                                Ok(v) if flight::from_service(&v) => UserEvent::Files(v),
-                                _ => return,
+                            line => match serde_json::from_str::<Value>(line) {
+                                Ok(mut v) if flight::from_service(&v) => {
+                                    // These want answers.
+                                    if talk.is_none() && matches!(v["t"].as_str(), Some("offered" | "airdrop")) {
+                                        talk = talk::begin(&back);
+                                    }
+                                    v["talk"] = json!(talk);
+                                    UserEvent::Files(v)
+                                }
+                                _ => break,
                             },
                         };
                         let _ = p.send_event(event);
+                    }
+                    if let Some(n) = talk {
+                        talk::end(n);
+                        let _ = p.send_event(UserEvent::Files(json!({ "t": "hung_up", "talk": n })));
                     }
                 });
             }
@@ -278,6 +296,7 @@ pub fn run(background: bool) {
     let mut st = status::read();
     let mut flight = flight::Flight::new();
     let mut corner = shot::Corner::new();
+    let mut share = share::Share::new();
     // Open the panel at the report form.
     let mut reporting = false;
 
@@ -343,7 +362,7 @@ pub fn run(background: bool) {
             },
             Event::UserEvent(UserEvent::LoginChanged) => login = service::installed(),
             Event::UserEvent(UserEvent::Files(v)) => {
-                if !corner.hear(&v, target, &proxy) {
+                if !share.hear(&v, target, &proxy, &st) && !corner.hear(&v, target, &proxy, &st) {
                     flight.hear(&v, target, &proxy, &st);
                 }
             }
@@ -382,6 +401,8 @@ pub fn run(background: bool) {
                     check = Release::Idle;
                 }
                 st = status::read();
+                #[cfg(target_os = "macos")]
+                crate::circle::show(pc_for_airdrop(&st));
                 flight.tick(st.as_ref().is_some_and(|s| s.peer.is_some()), target, &proxy);
                 quit_failed &= st.is_some();
                 if let Some(t) = &tray {
@@ -403,7 +424,7 @@ pub fn run(background: bool) {
                 let Ok(m) = serde_json::from_str::<Value>(&msg) else { return };
                 let v = &m["v"];
                 let t = m["t"].as_str().unwrap_or("");
-                if flight.answer(t) || corner.answer(t, v, &proxy) {
+                if flight.answer(t, &proxy) || corner.answer(t, v, &proxy, &st) || share.answer(t, v, &proxy, &st) {
                     return;
                 }
                 match m["t"].as_str().unwrap_or("") {
@@ -979,7 +1000,36 @@ fn open_url(url: &str) {
 }
 
 /// Load, change and save the config; the background service notices within a second.
-fn save(change: impl FnOnce(&mut Config)) {
+/// The PC that gets a place of its own in AirDrop: connected, and able to ask whoever uses it.
+#[cfg(target_os = "macos")]
+fn pc_for_airdrop(st: &Option<status::Status>) -> Option<crate::circle::Pc> {
+    let st = st.as_ref().filter(|s| s.peer_os.as_deref() == Some("Windows") && !s.paused)?;
+    let able = st.about.as_ref().is_some_and(|a| !update::newer("0.13.0", &a.version));
+    if !able || Config::load().airdrop == config::AirDrop::Never {
+        return None;
+    }
+    Some(crate::circle::Pc { name: st.peer.clone()?, address: st.peer_address.as_ref()?.parse().ok()? })
+}
+
+/// Files for AirDrop, from Explorer's menu or the command line.
+pub fn share(paths: &[std::path::PathBuf]) {
+    let paths: Vec<_> = paths.iter().filter_map(|p| std::path::absolute(p).ok()).collect();
+    #[cfg(target_os = "macos")]
+    let paths = crate::net::files::for_airdrop(paths);
+    let message = json!({ "t": "share", "paths": paths });
+    if Panel::connect().say(&message) {
+        return;
+    }
+    launch(true);
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(250));
+        if Panel::connect().say(&message) {
+            return;
+        }
+    }
+}
+
+pub fn save(change: impl FnOnce(&mut Config)) {
     let mut c = Config::load();
     change(&mut c);
     c.save();

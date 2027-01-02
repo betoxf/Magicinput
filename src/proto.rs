@@ -116,6 +116,24 @@ pub enum Link {
     Carry(Carry),
     /// Take a screenshot there, and send it here.
     Screenshot(Shot),
+    // From 0.13 on, each on a connection of its own:
+    /// Mac -> PC: a nearby Apple device wants to send these. Whoever uses the PC answers, unless
+    /// it's `known` as one of the owner's. Then they follow as a `Carry`.
+    Offered { from: String, names: Vec<String>, known: bool },
+    /// PC -> Mac: files for AirDrop, as in a `Carry`. The Mac answers with who's `Nearby`, as
+    /// often as that changes, until the PC makes its `Choice` or hangs up.
+    AirDrop(Vec<(String, u64)>),
+    Nearby(Vec<Device>),
+    Choice(String),
+    /// Mac -> PC, once, before `Nearby`: a small picture of that Mac, as a data URL.
+    Look(String),
+}
+
+/// A device in the Mac's AirDrop window, and how sending to it goes.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub name: String,
+    pub status: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -134,6 +152,8 @@ pub enum Purpose {
     CopiedPicture,
     /// Kept with the receiver's own screenshots and shown in the corner.
     Screenshot,
+    /// Came by AirDrop, for the PC (0.13 and later). Like `Drop`, from the top of the screen.
+    AirDropped,
 }
 
 /// Scroll amounts use the Windows convention: 120 units = one wheel notch,

@@ -4,7 +4,7 @@
 //! independently send and receive a keyboard, a pointer, or both.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Condvar, Mutex, RwLock};
+use std::sync::{Condvar, Mutex, MutexGuard, RwLock};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ use crate::platform;
 #[cfg(test)]
 #[path = "core/test_platform.rs"]
 mod platform;
-use crate::platform::Clip;
+use crate::platform::{Arriving, Clip};
 use crate::proto::{About, Button, Inputs, Link, Msg, Os, Setting, Side};
 use crate::shot;
 use crate::update::{self, Progress};
@@ -354,10 +354,20 @@ impl Core {
         }
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the AirDrop relay
     /// The kind of computer on the other end, while connected.
     pub fn peer_os(&self) -> Option<Os> {
         self.st.lock().unwrap().peer.as_ref().map(|p| p.os)
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the AirDrop relay
+    pub fn peer_has(&self, version: &str) -> bool {
+        self.st.lock().unwrap().about.as_ref().is_some_and(|a| !crate::update::newer(version, &a.version))
+    }
+
+    /// Whether the other computer is on 0.12 or later.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the AirDrop relay
+    pub fn linked(&self) -> bool {
+        self.st.lock().unwrap().about.is_some()
     }
 
     /// Called from the platform's input hook. Returns true if the event must be swallowed.
@@ -1204,7 +1214,79 @@ impl Core {
         st.clipboard_generation += 1;
         let generation = st.clipboard_generation;
         let core = platform::core();
-        std::thread::spawn(move || core.transfer_clipboard(generation, incoming.map(Clip::Text), platform::clipboard::read, platform::clipboard::write));
+        let arriving = self.arriving(st);
+        std::thread::spawn(move || {
+            core.transfer_clipboard(generation, incoming.map(Clip::Text), platform::clipboard::read, |clip, current| platform::clipboard::write(clip, arriving, current))
+        });
+    }
+
+    fn arriving(&self, st: &State) -> Arriving {
+        Arriving {
+            share: st.peer.as_ref().is_some_and(|p| p.os == Os::Windows),
+            // Otherwise it was copied some time before the pointer came back.
+            newest: self.mode.load(Ordering::SeqCst) == REMOTE,
+        }
+    }
+
+    /// Whether this is a Mac with a PC. Two Macs each have a Universal Clipboard: what's copied on
+    /// one is offered to the other anyway, and would come back changed.
+    fn bridges(&self) -> bool {
+        cfg!(windows) || self.peer_os() == Some(Os::Windows)
+    }
+
+    /// While one computer drives the other, a copy doesn't wait until the pointer crosses back: it
+    /// may be wanted on an iPhone next, which gets it from the Mac, or it comes from one.
+    pub fn follow_clipboard(&self) {
+        let mut follow = Follow::default();
+        loop {
+            std::thread::sleep(Duration::from_millis(if follow.mode == LOCAL { 500 } else { 250 }));
+            let mode = if self.bridges() && self.shares_clipboard() && !self.paused() { self.mode.load(Ordering::SeqCst) } else { LOCAL };
+            // One at a time on the clipboard. A slow iPhone holds up other copies, never input.
+            let io = || self.clipboard_io.lock().unwrap();
+            let revision = || {
+                // Not while something that arrived is being written.
+                let _io = io();
+                platform::clipboard::revision()
+            };
+            let offer = || {
+                let _io = io();
+                platform::clipboard::offer()
+            };
+            let fetch = |offer| {
+                let _io = io();
+                platform::clipboard::fetch(offer)
+            };
+            if follow.copied(mode, revision) {
+                let mut st = self.st.lock().unwrap();
+                if st.last_clipboard != follow.seen {
+                    self.sync_clipboard(&mut st, None);
+                }
+            }
+            if let Some(clip) = follow.offered(mode, offer, fetch) {
+                let st = self.st.lock().unwrap();
+                if self.mode.load(Ordering::SeqCst) == REMOTE && fits(&clip) {
+                    info!("Brought along what was copied on a nearby Apple device");
+                    self.hand_over(st, clip);
+                }
+            }
+        }
+    }
+
+    fn hand_over(&self, st: MutexGuard<State>, clip: Clip) {
+        match clip {
+            Clip::Text(text) => st.send(Msg::Clipboard { text }),
+            // Too big for the connection that carries the pointer. An older version
+            // wouldn't know what to do with them.
+            clip if st.about.is_some() => {
+                drop(st);
+                match crate::net::running().map(|net| net.send_copied(clip)) {
+                    Some(Ok(true)) => info!("The copied picture or files came along"),
+                    Some(Err(e)) => info!("The copied picture or files stay here: {e}"),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
     }
 
     fn transfer_clipboard(
@@ -1215,11 +1297,6 @@ impl Core {
         write: impl FnOnce(&Clip, &dyn Fn() -> bool) -> Option<u64>,
     ) {
         let current = || self.st.lock().unwrap().clipboard_generation == generation;
-        let fits = |clip: &Clip| !match clip {
-            Clip::Text(t) => t.is_empty() || t.len() > MAX_CLIPBOARD,
-            Clip::Picture(png) => png.is_empty(), // too big
-            Clip::Files(paths) => paths.is_empty(),
-        };
         if let Some(clip) = incoming {
             let _io = self.clipboard_io.lock().unwrap();
             if !current() || !fits(&clip) {
@@ -1253,22 +1330,8 @@ impl Core {
             }
             // Also if it stays here: no need to look at it again with every crossing.
             st.last_clipboard = Some(revision);
-            if !fits(&clip) {
-                return;
-            }
-            match clip {
-                Clip::Text(text) => st.send(Msg::Clipboard { text }),
-                // Too big for the connection that carries the pointer. An older version
-                // wouldn't know what to do with them.
-                clip if st.about.is_some() => {
-                    drop(st);
-                    match crate::net::running().map(|net| net.send_copied(clip)) {
-                        Some(Ok(true)) => info!("The copied picture or files came along"),
-                        Some(Err(e)) => info!("The copied picture or files stay here: {e}"),
-                        _ => {}
-                    }
-                }
-                _ => {}
+            if fits(&clip) {
+                self.hand_over(st, clip);
             }
         }
     }
@@ -1282,7 +1345,8 @@ impl Core {
     pub fn clip_arrived(&self, clip: &Clip, before: Option<u64>) {
         let _io = self.clipboard_io.lock().unwrap();
         let wanted = || self.shares_clipboard() && !self.paused() && platform::clipboard::revision() == before;
-        if let Some(revision) = platform::clipboard::write(clip, &wanted) {
+        let arriving = self.arriving(&self.st.lock().unwrap());
+        if let Some(revision) = platform::clipboard::write(clip, arriving, &wanted) {
             self.st.lock().unwrap().last_clipboard = Some(revision);
         }
     }
@@ -1325,6 +1389,58 @@ impl Core {
         if std::mem::take(&mut st.drag_near) {
             let _ = WATCHER.send(Held::Gone);
         }
+    }
+}
+
+fn fits(clip: &Clip) -> bool {
+    match clip {
+        Clip::Text(t) => !t.is_empty() && t.len() <= MAX_CLIPBOARD,
+        Clip::Picture(png) => !png.is_empty(), // too big
+        Clip::Files(paths) => !paths.is_empty(),
+    }
+}
+
+/// What `follow_clipboard` has seen so far.
+#[derive(Default)]
+struct Follow {
+    mode: u8,
+    /// The clipboard here, and whether it changed since the last look.
+    seen: Option<u64>,
+    changed: bool,
+    /// The last offer that was tried, and the last thing one brought.
+    tried: Option<u64>,
+    got: Option<(u64, Clip)>,
+}
+
+impl Follow {
+    /// Something was copied here while the other computer drives this one. Windows programs take
+    /// several steps to copy, so it has to stay the same for one look.
+    fn copied(&mut self, mode: u8, revision: impl FnOnce() -> Option<u64>) -> bool {
+        let began = std::mem::replace(&mut self.mode, mode) != mode;
+        if mode != CONTROLLED {
+            return false;
+        }
+        let now = revision();
+        // What was there when it began crosses with the pointer, as always.
+        let differs = now != std::mem::replace(&mut self.seen, now) && !began;
+        std::mem::replace(&mut self.changed, differs) && !differs && !began && now.is_some()
+    }
+
+    /// Something was copied on a nearby Apple device, and is wanted on the computer this one drives.
+    fn offered(&mut self, mode: u8, offer: impl FnOnce() -> Option<u64>, fetch: impl FnOnce(u64) -> Option<Clip>) -> Option<Clip> {
+        if mode != REMOTE {
+            self.tried = None;
+            return None;
+        }
+        let offer = offer()?;
+        if self.tried == Some(offer) || self.got.as_ref().is_some_and(|g| g.0 == offer) {
+            return None;
+        }
+        self.tried = Some(offer);
+        let clip = fetch(offer)?;
+        // The same copy can be offered again, when the device comes back in range.
+        let old = self.got.replace((offer, clip.clone()));
+        old.is_none_or(|g| g.1 != clip).then_some(clip)
     }
 }
 
@@ -1764,6 +1880,39 @@ mod tests {
             assert!(matches!(rx.try_recv(), Ok(Msg::Clipboard { text }) if text == "PC"));
         }
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn copies_made_on_a_driven_computer_go_over_once_they_settle() {
+        let mut f = Follow::default();
+        let looks = [(LOCAL, 1), (CONTROLLED, 2), (CONTROLLED, 2), (CONTROLLED, 3), (CONTROLLED, 5), (CONTROLLED, 5), (CONTROLLED, 5), (LOCAL, 6), (CONTROLLED, 7), (CONTROLLED, 7)];
+        let sent: Vec<usize> = (0..looks.len()).filter(|&i| f.copied(looks[i].0, || Some(looks[i].1))).collect();
+        assert_eq!(sent, [5], "only the finished copy, and nothing from before the pointer came");
+    }
+
+    #[test]
+    fn two_macs_leave_universal_clipboard_to_macos() {
+        let (core, _rx) = connected(true);
+        assert!(core.bridges());
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        core.on_connect(Peer { can_pin: true, name: "Mac mini".into(), os: Os::Mac, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        assert_eq!(core.bridges(), cfg!(windows));
+    }
+
+    #[test]
+    fn an_iphone_copy_is_fetched_once_and_only_for_the_computer_being_driven() {
+        let mut f = Follow::default();
+        let text = |t: &str| Some(Clip::Text(t.into()));
+        assert_eq!(f.offered(LOCAL, || unreachable!(), |_| unreachable!()), None, "left to the app that pastes it");
+        assert_eq!(f.offered(CONTROLLED, || unreachable!(), |_| unreachable!()), None);
+        assert_eq!(f.offered(REMOTE, || None, |_| unreachable!()), None);
+        assert_eq!(f.offered(REMOTE, || Some(4), |_| text("phone")), text("phone"));
+        assert_eq!(f.offered(REMOTE, || Some(4), |_| unreachable!()), None);
+        assert_eq!(f.offered(REMOTE, || Some(5), |_| text("phone")), None, "the same copy, offered again");
+        assert_eq!(f.offered(REMOTE, || Some(6), |_| None), None, "out of range");
+        assert_eq!(f.offered(REMOTE, || Some(6), |_| unreachable!()), None);
+        f.offered(LOCAL, || None, |_| None);
+        assert_eq!(f.offered(REMOTE, || Some(6), |_| text("again")), text("again"), "another try after coming back");
     }
 
     #[test]

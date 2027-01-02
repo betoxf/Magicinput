@@ -3,7 +3,8 @@
 //!
 //! AirDrop always saves into ~/Downloads and marks the file as coming from `sharingd`. We watch
 //! for new files with that mark, wait until they stop growing, then offer them to the other
-//! computer; once it has saved one, the copy here is removed.
+//! computer; once it has saved one, the copy here is removed. Files that stay show up in the
+//! corner, where a click still sends them on.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
@@ -17,7 +18,7 @@ use log::{info, warn};
 use crate::config::{AirDrop, Config};
 use crate::core::Core;
 use crate::net::Net;
-use crate::proto::Os;
+use crate::proto::{Os, Purpose};
 
 /// A new file that hasn't shown the AirDrop mark by then isn't an AirDrop.
 const MARK_WAIT: Duration = Duration::from_secs(60);
@@ -36,6 +37,7 @@ pub fn watch(core: &'static Core, net: Arc<Net>) {
     let mut arrivals: HashMap<PathBuf, Arrival> = HashMap::new();
     let mut dir_changed: Option<SystemTime> = None;
     let mut warned = false;
+    let mut ready: Vec<PathBuf> = Vec::new();
     loop {
         std::thread::sleep(Duration::from_secs(1));
         let changed = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
@@ -60,7 +62,8 @@ pub fn watch(core: &'static Core, net: Arc<Net>) {
             seen = Some(entries);
         }
 
-        let mut ready = Vec::new();
+        // Photos sent together also move on together.
+        let mut more = false;
         arrivals.retain(|p, a| {
             let Some(size) = std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len()) else { return false };
             if !airdropped(p) {
@@ -72,12 +75,39 @@ pub fn watch(core: &'static Core, net: Arc<Net>) {
                 ready.push(p.clone());
                 return false;
             }
+            more = true;
             true
         });
+        if more || ready.is_empty() {
+            continue;
+        }
 
+        let ready = std::mem::take(&mut ready);
+        let setting = Config::read().map(|c| if c.paused { AirDrop::Never } else { c.airdrop }).unwrap_or_default();
+        let force = offer(setting, core.peer_os(), core.using_peer());
+        if force == Some(true) && core.linked() {
+            match net.send_files(if core.peer_has("0.13.0") { Purpose::AirDropped } else { Purpose::Drop }, &ready) {
+                Ok(true) => {
+                    info!("{} AirDropped file(s) moved to the other computer's Downloads", ready.len());
+                    for p in &ready {
+                        if let Err(e) = std::fs::remove_file(p) {
+                            warn!("Couldn't remove an AirDropped file here after sending it: {e}");
+                        }
+                    }
+                }
+                other => {
+                    warn!("Couldn't send {} AirDropped file(s) to the other computer ({other:?}); they stay on this Mac", ready.len());
+                    crate::ui::airdrop_stays(&ready);
+                }
+            }
+            continue;
+        }
+        let mut stay = Vec::new();
         for p in ready {
-            let setting = Config::read().map(|c| if c.paused { AirDrop::Never } else { c.airdrop }).unwrap_or_default();
-            let Some(force) = offer(setting, core.peer_os(), core.using_peer()) else { continue };
+            let Some(force) = force else {
+                stay.push(p);
+                continue;
+            };
             let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
             match net.send_file(&p, force) {
                 Ok(true) => {
@@ -86,9 +116,19 @@ pub fn watch(core: &'static Core, net: Arc<Net>) {
                         warn!("Couldn't remove {name} here after sending it: {e}");
                     }
                 }
-                Ok(false) => info!("AirDrop {name} stays on this Mac"),
-                Err(e) => warn!("Couldn't send AirDrop {name} to the other computer ({e}); it stays on this Mac"),
+                Ok(false) => {
+                    info!("AirDrop {name} stays on this Mac");
+                    stay.push(p);
+                }
+                Err(e) => {
+                    warn!("Couldn't send AirDrop {name} to the other computer ({e}); it stays on this Mac");
+                    stay.push(p);
+                }
             }
+        }
+        // Sent from a phone, they may have been meant for the PC all the same.
+        if setting == AirDrop::Auto && core.peer_os() == Some(Os::Windows) && !stay.is_empty() {
+            crate::ui::airdrop_stays(&stay);
         }
     }
 }
@@ -113,7 +153,7 @@ fn offer(setting: AirDrop, peer_os: Option<Os>, using_peer: Option<bool>) -> Opt
 }
 
 /// The file was saved by AirDrop (its quarantine mark names `sharingd`).
-fn airdropped(path: &Path) -> bool {
+pub fn airdropped(path: &Path) -> bool {
     unsafe extern "C" {
         fn getxattr(path: *const i8, name: *const i8, value: *mut u8, size: usize, position: u32, options: i32) -> isize;
     }

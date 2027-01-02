@@ -38,9 +38,28 @@ impl Panel {
 }
 
 /// Any program can write to the local port. It may make the light come up, but what gets sent is
-/// only ever what someone dropped on our own window.
+/// only ever what someone dropped on our own window, or what just arrived in the usual place.
 pub fn from_service(message: &Value) -> bool {
-    matches!(message["t"].as_str(), Some("near" | "gone" | "arriving" | "progress" | "landed" | "lost" | "shot_soon" | "shot"))
+    let paths = || Vec::<PathBuf>::deserialize(&message["paths"]).unwrap_or_default();
+    let all_in = |dir: Option<PathBuf>| dir.is_some_and(|d| paths().iter().all(|p| p.parent() == Some(&d)));
+    let downloads = || directories::UserDirs::new().and_then(|d| d.download_dir().map(PathBuf::from));
+    match message["t"].as_str() {
+        Some("near" | "gone" | "arriving" | "progress" | "lost" | "shot_soon") => true,
+        // Both only ask: someone still has to click on the card that comes up.
+        Some("offered" | "share") => true,
+        #[cfg(target_os = "macos")]
+        Some("choice") => true,
+        #[cfg(target_os = "macos")]
+        Some("airdrop") => files::passing_folders().is_some_and(|dir| paths().iter().all(|p| p.starts_with(&dir) && !p.components().any(|c| c == std::path::Component::ParentDir))),
+        Some("landed") => all_in(downloads()),
+        Some("shot") => match message["kind"].as_str() {
+            Some("screenshot") => all_in(Some(crate::shot::own_folder())),
+            #[cfg(target_os = "macos")]
+            Some("airdropped") => all_in(downloads()) && paths().iter().all(|p| crate::airdrop::airdropped(p)),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// Called by the service, on a thread of its own.
@@ -55,6 +74,12 @@ pub fn files_gone() {
 /// Someone just asked for a screenshot of the other computer.
 pub fn screenshot_soon() {
     tell_panel(&json!({ "t": "shot_soon" }));
+}
+
+/// AirDropped files stay on this Mac, while there's a PC they could go to.
+#[cfg(target_os = "macos")]
+pub fn airdrop_stays(paths: &[PathBuf]) {
+    tell_panel(&json!({ "t": "shot", "kind": "airdropped", "paths": paths }));
 }
 
 /// The pointer moves often, so the connection stays open.
@@ -191,12 +216,13 @@ impl Flight {
                 self.catcher = None;
                 self.shine(light, side, target, proxy);
                 self.doing = Doing::Receiving;
-                self.tell(format!("arrive({})", json!({ "side": side, "peer": peer, "middle": middle, "name": v["name"], "count": v["count"] })));
+                let peer = v["from"].as_str().unwrap_or(&peer);
+                self.tell(format!("arrive({})", json!({ "side": side, "peer": peer, "middle": middle, "name": v["name"], "count": v["count"], "airdrop": v["airdrop"] })));
             }
             "landed" => {
                 let paths: Vec<PathBuf> = Vec::deserialize(&v["paths"]).unwrap_or_default();
                 if self.doing != Doing::Receiving {
-                    return reveal(&paths);
+                    return show(paths, proxy);
                 }
                 self.tell(format!("landed({})", describe(&paths)));
                 self.show_picture(&paths, proxy);
@@ -208,7 +234,7 @@ impl Flight {
     }
 
     /// Something the page said. Whether it was meant for us.
-    pub fn answer(&mut self, t: &str) -> bool {
+    pub fn answer(&mut self, t: &str, proxy: &EventLoopProxy<UserEvent>) -> bool {
         match t {
             "flight_ready" => {
                 self.ready = true;
@@ -216,7 +242,7 @@ impl Flight {
                     self.tell(script);
                 }
             }
-            "flight_landed" => reveal(&std::mem::take(&mut self.landed)),
+            "flight_landed" => show(std::mem::take(&mut self.landed), proxy),
             "flight_over" => {
                 self.doing = Doing::Nothing;
                 self.hide();
@@ -487,6 +513,14 @@ fn reveal(paths: &[PathBuf]) {
     }
 }
 
+/// Files from the other computer have landed. On a Mac they can go on to an iPhone from the corner.
+fn show(paths: Vec<PathBuf>, proxy: &EventLoopProxy<UserEvent>) {
+    reveal(&paths);
+    if cfg!(target_os = "macos") {
+        let _ = proxy.send_event(UserEvent::Files(json!({ "t": "shot", "kind": "dropped", "paths": paths })));
+    }
+}
+
 /// How the files look on their way: a name, and how many.
 fn describe(paths: &[PathBuf]) -> Value {
     let name = paths.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -499,9 +533,20 @@ mod tests {
 
     #[test]
     fn another_program_cannot_send_files_through_the_local_port() {
-        for ours in ["near", "gone", "arriving", "landed"] {
+        for ours in ["near", "gone", "arriving", "lost"] {
             assert!(from_service(&json!({ "t": ours })));
         }
+        let downloads = directories::UserDirs::new().unwrap().download_dir().unwrap().to_path_buf();
+        assert!(from_service(&json!({ "t": "landed", "paths": [downloads.join("a.png")] })));
+        assert!(from_service(&json!({ "t": "shot", "kind": "screenshot", "paths": [crate::shot::own_folder().join("a.png")] })));
+        for elsewhere in [PathBuf::from("/etc/hosts"), downloads.join("../.ssh/id_rsa")] {
+            assert!(!from_service(&json!({ "t": "landed", "paths": [elsewhere] })));
+            for kind in ["screenshot", "airdropped", "dropped"] {
+                assert!(!from_service(&json!({ "t": "shot", "kind": kind, "paths": [elsewhere] })));
+            }
+        }
+        assert!(!from_service(&json!({ "t": "shot", "kind": "airdropped", "paths": [downloads.join("not marked")] })));
+        assert!(!from_service(&json!({ "t": "shot", "kind": "dropped", "paths": [downloads.join("a.png")] })), "only said in here");
         for not in ["dropped", "sent", "over", "withdraw", ""] {
             assert!(!from_service(&json!({ "t": not, "paths": ["/etc/hosts"] })));
         }

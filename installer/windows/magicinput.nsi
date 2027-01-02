@@ -104,6 +104,13 @@ Section "MagicInput"
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" 12000
+  ; "Send with AirDrop" in Explorer's menu, for files and folders
+  WriteRegStr HKCU "Software\Classes\*\shell\MagicInputAirDrop" "" "Send with AirDrop"
+  WriteRegStr HKCU "Software\Classes\*\shell\MagicInputAirDrop" "Icon" "$INSTDIR\magicinput-app.exe"
+  WriteRegStr HKCU "Software\Classes\*\shell\MagicInputAirDrop\command" "" '"$INSTDIR\magicinputw.exe" airdrop "%1"'
+  WriteRegStr HKCU "Software\Classes\Directory\shell\MagicInputAirDrop" "" "Send with AirDrop"
+  WriteRegStr HKCU "Software\Classes\Directory\shell\MagicInputAirDrop" "Icon" "$INSTDIR\magicinput-app.exe"
+  WriteRegStr HKCU "Software\Classes\Directory\shell\MagicInputAirDrop\command" "" '"$INSTDIR\magicinputw.exe" airdrop "%1"'
 SectionEnd
 
 ; Open the app as the signed-in user, not as administrator.
@@ -124,4 +131,6 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\MagicInput.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  DeleteRegKey HKCU "Software\Classes\*\shell\MagicInputAirDrop"
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\MagicInputAirDrop"
 SectionEnd

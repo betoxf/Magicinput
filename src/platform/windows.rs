@@ -30,7 +30,16 @@ pub mod clipboard {
     use std::borrow::Cow;
 
     use crate::net::files::MAX_COPY;
-    use crate::platform::Clip;
+    use crate::platform::{Arriving, Clip};
+
+    /// Nearby Apple devices only reach a Mac.
+    pub fn offer() -> Option<u64> {
+        None
+    }
+
+    pub fn fetch(_: u64) -> Option<Clip> {
+        None
+    }
 
     pub fn revision() -> Option<u64> {
         let n = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
@@ -76,7 +85,7 @@ pub mod clipboard {
         Some(arboard::ImageData { width: info.width as usize, height: info.height as usize, bytes: Cow::Owned(buf) })
     }
 
-    pub fn write(clip: &Clip, current: &dyn Fn() -> bool) -> Option<u64> {
+    pub fn write(clip: &Clip, _: Arriving, current: &dyn Fn() -> bool) -> Option<u64> {
         // Decoding a big screenshot takes a moment: do it before taking the clipboard.
         let picture = match clip {
             Clip::Picture(png) => Some(decode(png)?),
@@ -100,17 +109,17 @@ pub mod clipboard {
     fn pictures_and_files_go_through_the_clipboard() {
         let tray = include_bytes!("../../assets/tray.png");
         let size = |png: &[u8]| decode(png).map(|i| (i.width, i.height, i.bytes.into_owned()));
-        let n = write(&Clip::Picture(tray.to_vec()), &|| true).unwrap();
+        let n = write(&Clip::Picture(tray.to_vec()), Arriving::default(), &|| true).unwrap();
         assert!(read(Some(n)).is_none(), "what we put there isn't news");
         let Some((_, Clip::Picture(back))) = read(None) else { panic!("no picture") };
         assert_eq!(size(&back), size(tray));
         let file = std::env::temp_dir().join("Cotizaci\u{f3}n 1.txt");
         std::fs::write(&file, "x").unwrap();
-        write(&Clip::Files(vec![file.clone()]), &|| true).unwrap();
+        write(&Clip::Files(vec![file.clone()]), Arriving::default(), &|| true).unwrap();
         let Some((_, Clip::Files(files))) = read(None) else { panic!("no files") };
         assert_eq!(files[0].file_name(), file.file_name());
         std::fs::remove_file(file).unwrap();
-        assert!(write(&Clip::Text("newer".into()), &|| false).is_none());
+        assert!(write(&Clip::Text("newer".into()), Arriving::default(), &|| false).is_none());
     }
 
     #[test]
@@ -121,6 +130,46 @@ pub mod clipboard {
         assert_eq!((back.width, back.height, back.bytes.as_ref()), (3, 2, bytes.as_slice()));
         assert_eq!(decode(include_bytes!("../../assets/tray.png")).unwrap().bytes.len() % 4, 0);
         assert!(decode(b"not a picture").is_none());
+    }
+}
+
+/// The picture of whoever is signed in, or the one Windows shows for everybody else.
+pub fn account_picture() -> Option<Vec<u8>> {
+    let chosen = own_sid().and_then(|sid| {
+        use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let key = wide(&format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{sid}"));
+        let mut path = [0u16; 1024];
+        let mut size = size_of_val(&path) as u32;
+        let e = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), wide("Image192").as_ptr(), RRF_RT_REG_SZ, null_mut(), path.as_mut_ptr().cast(), &mut size) };
+        let path = String::from_utf16(path.split(|c| *c == 0).next()?).ok()?;
+        if e == 0 { std::fs::read(path).ok() } else { None }
+    });
+    chosen.or_else(|| std::fs::read(std::path::Path::new(&std::env::var_os("ProgramData")?).join(r"Microsoft\User Account Pictures\user-192.png")).ok())
+}
+
+fn own_sid() -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut user = [0u64; 32];
+        let mut size = 0;
+        let ok = GetTokenInformation(token, TokenUser, user.as_mut_ptr().cast(), size_of_val(&user) as u32, &mut size);
+        CloseHandle(token);
+        let mut text = null_mut();
+        if ok == 0 || ConvertSidToStringSidW((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text) == 0 {
+            return None;
+        }
+        let len = (0..200).take_while(|&i| *text.add(i) != 0).count();
+        let sid = String::from_utf16(std::slice::from_raw_parts(text, len)).ok();
+        LocalFree(text.cast());
+        sid
     }
 }
 
