@@ -38,9 +38,22 @@ impl Panel {
 }
 
 /// Any program can write to the local port. It may make the light come up, but what gets sent is
-/// only ever what someone dropped on our own window.
+/// only ever what someone dropped on our own window, or what just arrived in the usual place.
 pub fn from_service(message: &Value) -> bool {
-    matches!(message["t"].as_str(), Some("near" | "gone" | "arriving" | "progress" | "landed" | "lost" | "shot_soon" | "shot"))
+    let paths = || Vec::<PathBuf>::deserialize(&message["paths"]).unwrap_or_default();
+    let all_in = |dir: Option<PathBuf>| dir.is_some_and(|d| paths().iter().all(|p| p.parent() == Some(&d)));
+    let downloads = || directories::UserDirs::new().and_then(|d| d.download_dir().map(PathBuf::from));
+    match message["t"].as_str() {
+        Some("near" | "gone" | "arriving" | "progress" | "lost" | "shot_soon") => true,
+        Some("landed") => all_in(downloads()),
+        Some("shot") => match message["kind"].as_str() {
+            Some("screenshot") => all_in(Some(crate::shot::own_folder())),
+            #[cfg(target_os = "macos")]
+            Some("airdropped") => all_in(downloads()) && paths().iter().all(|p| crate::airdrop::airdropped(p)),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// Called by the service, on a thread of its own.
@@ -513,9 +526,20 @@ mod tests {
 
     #[test]
     fn another_program_cannot_send_files_through_the_local_port() {
-        for ours in ["near", "gone", "arriving", "landed"] {
+        for ours in ["near", "gone", "arriving", "lost"] {
             assert!(from_service(&json!({ "t": ours })));
         }
+        let downloads = directories::UserDirs::new().unwrap().download_dir().unwrap().to_path_buf();
+        assert!(from_service(&json!({ "t": "landed", "paths": [downloads.join("a.png")] })));
+        assert!(from_service(&json!({ "t": "shot", "kind": "screenshot", "paths": [crate::shot::own_folder().join("a.png")] })));
+        for elsewhere in [PathBuf::from("/etc/hosts"), downloads.join("../.ssh/id_rsa")] {
+            assert!(!from_service(&json!({ "t": "landed", "paths": [elsewhere] })));
+            for kind in ["screenshot", "airdropped", "dropped"] {
+                assert!(!from_service(&json!({ "t": "shot", "kind": kind, "paths": [elsewhere] })));
+            }
+        }
+        assert!(!from_service(&json!({ "t": "shot", "kind": "airdropped", "paths": [downloads.join("not marked")] })));
+        assert!(!from_service(&json!({ "t": "shot", "kind": "dropped", "paths": [downloads.join("a.png")] })), "only said in here");
         for not in ["dropped", "sent", "over", "withdraw", ""] {
             assert!(!from_service(&json!({ "t": not, "paths": ["/etc/hosts"] })));
         }

@@ -153,7 +153,7 @@ fn offer(setting: AirDrop, peer_os: Option<Os>, using_peer: Option<bool>) -> Opt
 }
 
 /// The file was saved by AirDrop (its quarantine mark names `sharingd`).
-fn airdropped(path: &Path) -> bool {
+pub fn airdropped(path: &Path) -> bool {
     unsafe extern "C" {
         fn getxattr(path: *const i8, name: *const i8, value: *mut u8, size: usize, position: u32, options: i32) -> isize;
     }

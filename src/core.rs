@@ -354,7 +354,6 @@ impl Core {
         }
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the AirDrop relay
     /// The kind of computer on the other end, while connected.
     pub fn peer_os(&self) -> Option<Os> {
         self.st.lock().unwrap().peer.as_ref().map(|p| p.os)
@@ -1224,17 +1223,33 @@ impl Core {
         }
     }
 
+    /// Whether this is a Mac with a PC. Two Macs each have a Universal Clipboard: what's copied on
+    /// one is offered to the other anyway, and would come back changed.
+    fn bridges(&self) -> bool {
+        cfg!(windows) || self.peer_os() == Some(Os::Windows)
+    }
+
     /// While one computer drives the other, a copy doesn't wait until the pointer crosses back: it
     /// may be wanted on an iPhone next, which gets it from the Mac, or it comes from one.
     pub fn follow_clipboard(&self) {
         let mut follow = Follow::default();
         loop {
             std::thread::sleep(Duration::from_millis(if follow.mode == LOCAL { 500 } else { 250 }));
-            let mode = if self.shares_clipboard() && !self.paused() { self.mode.load(Ordering::SeqCst) } else { LOCAL };
+            let mode = if self.bridges() && self.shares_clipboard() && !self.paused() { self.mode.load(Ordering::SeqCst) } else { LOCAL };
+            // One at a time on the clipboard. A slow iPhone holds up other copies, never input.
+            let io = || self.clipboard_io.lock().unwrap();
             let revision = || {
                 // Not while something that arrived is being written.
-                let _io = self.clipboard_io.lock().unwrap();
+                let _io = io();
                 platform::clipboard::revision()
+            };
+            let offer = || {
+                let _io = io();
+                platform::clipboard::offer()
+            };
+            let fetch = |offer| {
+                let _io = io();
+                platform::clipboard::fetch(offer)
             };
             if follow.copied(mode, revision) {
                 let mut st = self.st.lock().unwrap();
@@ -1242,7 +1257,7 @@ impl Core {
                     self.sync_clipboard(&mut st, None);
                 }
             }
-            if let Some(clip) = follow.offered(mode, platform::clipboard::offer, platform::clipboard::fetch) {
+            if let Some(clip) = follow.offered(mode, offer, fetch) {
                 let st = self.st.lock().unwrap();
                 if self.mode.load(Ordering::SeqCst) == REMOTE && fits(&clip) {
                     info!("Brought along what was copied on a nearby Apple device");
@@ -1868,6 +1883,15 @@ mod tests {
         let looks = [(LOCAL, 1), (CONTROLLED, 2), (CONTROLLED, 2), (CONTROLLED, 3), (CONTROLLED, 5), (CONTROLLED, 5), (CONTROLLED, 5), (LOCAL, 6), (CONTROLLED, 7), (CONTROLLED, 7)];
         let sent: Vec<usize> = (0..looks.len()).filter(|&i| f.copied(looks[i].0, || Some(looks[i].1))).collect();
         assert_eq!(sent, [5], "only the finished copy, and nothing from before the pointer came");
+    }
+
+    #[test]
+    fn two_macs_leave_universal_clipboard_to_macos() {
+        let (core, _rx) = connected(true);
+        assert!(core.bridges());
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        core.on_connect(Peer { can_pin: true, name: "Mac mini".into(), os: Os::Mac, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        assert_eq!(core.bridges(), cfg!(windows));
     }
 
     #[test]
