@@ -4,11 +4,13 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 ## [Unreleased]
 
+## [0.12.0] - 2027-01-02
+
 ### Added
 
 - **Drag files to the other computer.** Drag them towards the edge that leads there: light comes up as you get closer. Let go, and they fly across to Downloads, which opens with the file selected. Works in both directions, with folders, and while one computer controls the other.
 - **Copied pictures, screenshots and files** come along when the pointer crosses, like text, up to 25 MB. Bigger ones can be dragged.
-- **Screenshots of the other computer** with the keys you know. While the Mac's keyboard controls the PC, ⌘⇧3 takes the screen, ⌘⇧4 an area and ⌘⇧5 opens the recorder there. From a PC's keyboard, PrtSc, Win+Shift+S and Win+Shift+R do the same on the Mac. The picture is saved in Downloads there and with your own screenshots here, and shows up in the corner.
+- **Screenshots of the other computer** with the keys you know. While the Mac's keyboard controls the PC, ⌘⇧3 takes the screen, ⌘⇧4 an area and ⌘⇧5 opens the recorder there. From a PC's keyboard, PrtSc, Win+Shift+S and Win+Shift+R do the same on the Mac. The picture is saved in Downloads there and with your own screenshots here, and shows up in the corner, where you can open it or drag it into any app.
 - **Report a problem**, at the bottom of the panel and in the menu bar / tray menu, sends a short note to Bullfighter Studio. No account needed, and an email address only if you'd like an answer. It carries the MagicInput and system versions, and nothing else (no names, pairing code or logs). GitHub is still one click away.
 - **Update both** downloads a new version on both computers while you keep working. **Restart both** then switches them over, and they reconnect by themselves. Either computer can start it, and each one downloads and verifies its own copy. A Mac update must carry the same Developer ID signature, and a Windows one must match the release's checksum.
 - **Pause** replaces the power button while MagicInput runs. It pauses both computers, and either one resumes them. To stop MagicInput from starting at login, right-click its icon.
@@ -225,6 +227,7 @@ First public release (superseded by 0.1.1; its downloads were withdrawn).
 - Signed and notarized universal macOS app; Windows build with its own icon.
 
 
+[0.12.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.12.0
 [0.11.2]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.2
 [0.11.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.1
 [0.11.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.0
