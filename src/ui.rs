@@ -1325,7 +1325,7 @@ mod tests {
     #[test]
     fn spotlight_resolves_each_displayed_id_to_its_own_bundled_page() {
         let cards = promotions(false, false);
-        assert_eq!(cards.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["usagebar", "ucu", "xatlas"]);
+        assert_eq!(cards.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["usagebar", "ucu", "xatlas", "teamschatbackup"]);
         for card in cards {
             assert!(!card.title.trim().is_empty() && !card.caption.trim().is_empty());
             assert!(json!(card).get("url").is_none());

@@ -86,7 +86,7 @@ Pairing and sharing work over local Wi-Fi or Ethernet, even when your internet i
 
 **This release sends no usage counts.** The personal edition includes a Spotlight card below the speed controls. All artwork and text are bundled with MagicInput. A project page opens only when you click its card. Business licenses and store installs hide Spotlight.
 
-Spotlight cycles through Usagebar, Universal Computer Use and xAtlas. Use the dots to pick a project or the pause button to stop rotation. Click **×** to hide Spotlight until MagicInput restarts. Choose **Never show again** to keep it hidden across restarts. You can restore it under **Privacy**.
+Spotlight cycles through Usagebar, Universal Computer Use, xAtlas and Teams Chat Backup. Use the dots to pick a project or the pause button to stop rotation. Click **×** to hide Spotlight until MagicInput restarts. Choose **Never show again** to keep it hidden across restarts. You can restore it under **Privacy**.
 
 Update checks contact GitHub once a day, unless you turn them off, and when you ask. A note under **Report a problem** goes to Bullfighter Studio when you send it. Business subscriptions check for renewal with Bullfighter Studio. [Security policy](SECURITY.md) · [How the connection works](docs/ARCHITECTURE.md)
 
