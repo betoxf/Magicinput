@@ -50,7 +50,7 @@ While your keyboard is on the other computer, its usual screenshot keys work on 
 | An area | ⌘⇧4 | Win+Shift+S |
 | Record the screen | ⌘⇧5 | Win+Shift+R |
 
-The other computer uses its own tool, so choose the area or start the recording there. The result is saved in its Downloads folder and comes here, too: with your own screenshots, and for a few seconds in the corner. Click the picture to open it, or push it aside. Press Esc to cancel.
+The other computer uses its own tool, so choose the area or start the recording there. The result is saved in its Downloads folder and comes here, too: with your own screenshots, and for a few seconds in the corner. Click the picture to open it, drag it into a folder or any app, or push it aside. Press Esc to cancel.
 
 Recording needs Windows 11. On a Mac, the picture arrives faster if MagicInput is allowed under **Privacy & Security → Screen & System Audio Recording**; without it, the Mac's own screenshot arrives once its thumbnail is gone. Both computers need this version.
 

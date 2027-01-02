@@ -1,6 +1,6 @@
 [package]
 name = "magicinput"
-version = "0.11.2"
+version = "0.12.0"
 edition = "2024"
 description = "Share one keyboard and mouse between two Macs or a Mac and a Windows PC"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -15,6 +15,7 @@ clap = { version = "4.6.7", features = ["derive"] }
 crossbeam-channel = "0.5.17"
 ctrlc = { version = "3.5.2", features = ["termination"] }
 directories = "6.0.0"
+drag = "=2.1.1" # 2.2 wants a newer gtk than tray-icon, even though neither is used here
 env_logger = { version = "0.11.11", default-features = false }
 getrandom = "0.4.3"
 if-addrs = "0.15"

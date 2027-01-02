@@ -18,13 +18,13 @@
 </style>
 </head>
 <body>
-<div id="shot" title="Open"><img id="picture" alt="Screenshot" draggable="false" hidden><div class="film" id="film" hidden></div>
+<div id="shot" title="Click to open, or drag it anywhere"><img id="picture" alt="Screenshot" draggable="false" hidden><div class="film" id="film" hidden></div>
   <svg id="play" viewBox="0 0 38 38" hidden><circle cx="19" cy="19" r="19" fill="rgba(0,0,0,.45)"/><path d="M15 11.5v15l12-7.5z" fill="#fff"/></svg></div>
 <script>
   const send = (t, v) => window.ipc.postMessage(JSON.stringify({ t, v }));
   const shot = document.getElementById('shot'), picture = document.getElementById('picture');
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let run = 0, leaving = 0, x = 0, drag = null;
+  let run = 0, leaving = 0, x = 0, drag = null, lifted = false;
   const away = 'translateX(150%)';
   const go = (from, to, ms, easing) => shot.animate([{ transform: from }, { transform: to }], { duration: calm ? 1 : ms, easing, fill: 'forwards' }).finished.catch(() => {});
   const stay = ms => { clearTimeout(leaving); leaving = setTimeout(leave, ms); };
@@ -35,31 +35,45 @@
     if (mine === run) send('shot_gone');
   }
   window.arrive = async s => {
-    run++; x = 0; drag = null; clearTimeout(leaving);
+    run++; x = 0; drag = null; lifted = false; clearTimeout(leaving); shot.style.visibility = '';
     shot.getAnimations().forEach(a => a.cancel());
     picture.hidden = !s.thumb; film.hidden = !!s.thumb; play.hidden = !s.video;
     if (s.thumb) { picture.src = s.thumb; await picture.decode().catch(() => {}); }
     send('shot_fits', [shot.offsetWidth + 60, shot.offsetHeight + 50]);
   };
   // The window has the right size and is on screen.
-  window.enter = () => { go(away, 'none', 520, 'cubic-bezier(.16,1,.3,1)'); stay(5200); };
+  window.enter = () => { go(away, 'none', 520, 'cubic-bezier(.16,1,.3,1)'); stay(7000); };
+  // Let go where nothing took it.
+  window.back = () => { lifted = false; shot.style.visibility = ''; stay(2500); };
   shot.onpointerenter = () => clearTimeout(leaving);
-  shot.onpointerleave = () => { if (!drag) stay(1600); };
-  // Push it aside, or click to open it.
-  shot.onpointerdown = e => { drag = { from: e.clientX, moved: 0 }; shot.setPointerCapture(e.pointerId); };
+  shot.onpointerleave = () => { if (!drag && !lifted) stay(1600); };
+  // Push it aside, drag the file out, or click to open it.
+  shot.onpointerdown = e => { if (e.button) return; drag = { from: e.clientX, top: e.clientY, moved: 0, aside: false }; shot.setPointerCapture(e.pointerId); };
   shot.onpointermove = e => {
     if (!drag) return;
-    drag.moved = e.clientX - drag.from; x = Math.max(0, drag.moved);
+    const dx = e.clientX - drag.from, dy = e.clientY - drag.top;
+    if (!drag.aside) {
+      if (Math.hypot(dx, dy) < 4) return;
+      if (dx < Math.abs(dy) * 1.5) {
+        // The system takes the drag from here, and the page never hears the button go up.
+        drag = null; lifted = true; clearTimeout(leaving); shot.releasePointerCapture(e.pointerId); shot.style.visibility = 'hidden';
+        return send('shot_drag');
+      }
+      drag.aside = true;
+    }
+    drag.moved = dx; x = Math.max(0, dx);
     shot.getAnimations().forEach(a => a.cancel()); shot.style.transform = `translateX(${x}px)`;
   };
   shot.onpointerup = () => {
     const d = drag; drag = null;
     if (!d) return;
     shot.style.transform = '';
-    if (Math.abs(d.moved) < 4) { send('shot_open'); leave(); }
+    if (!d.aside) { send('shot_open'); leave(); }
     else if (x > 34) leave();
     else { go(`translateX(${x}px)`, 'none', 200, 'ease-out'); x = 0; stay(2500); }
   };
+  // Let go on its own corner: not a page to open.
+  ondragover = ondrop = e => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; };
   send('shot_ready');
 </script>
 </body>

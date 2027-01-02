@@ -5,18 +5,23 @@ use std::path::{Path, PathBuf};
 use super::*;
 
 const HTML: &str = include_str!("shot.html");
+/// The widest a picture is shown, in points (`max-width` in the page).
+const WIDTH: f64 = 190.0;
 
 pub struct Corner {
     window: Option<(Window, WebView)>,
     ready: bool,
     waiting: Option<String>,
-    /// What's shown, for a click.
+    /// What's shown, for a click or a drag.
     path: PathBuf,
+    /// The small picture under the pointer while it's dragged.
+    picture: Vec<u8>,
+    dragging: bool,
 }
 
 impl Corner {
     pub fn new() -> Corner {
-        Corner { window: None, ready: false, waiting: None, path: PathBuf::new() }
+        Corner { window: None, ready: false, waiting: None, path: PathBuf::new(), picture: Vec::new(), dragging: false }
     }
 
     pub fn active(&self) -> bool {
@@ -33,22 +38,35 @@ impl Corner {
                 let p = proxy.clone();
                 std::thread::spawn(move || {
                     let video = is_video(&path);
-                    let message = json!({ "t": "shot_shown", "path": path, "thumb": thumb(&path, 420), "video": video });
+                    // As sharp as the screen: a Mac's has two pixels to a point.
+                    let width = (WIDTH * if cfg!(windows) { platform::pointer_scale() } else { 2.0 }) as u32;
+                    let message = json!({ "t": "shot_shown", "path": path, "thumb": thumb(&path, width), "video": video });
                     let _ = p.send_event(UserEvent::Files(message));
                 });
             }
             "shot_shown" => {
                 self.prepare(target, proxy);
                 self.path = PathBuf::deserialize(&v["path"]).unwrap_or_default();
+                self.picture = v["thumb"].as_str().and_then(picture_of).unwrap_or_else(|| include_bytes!("../../assets/tray.png").to_vec());
                 self.tell(format!("arrive({})", json!({ "thumb": v["thumb"], "video": v["video"] })));
             }
+            "shot_dropped" => {
+                self.dragging = false;
+                if v["v"] == true {
+                    *self = Corner::new();
+                } else {
+                    self.tell("back()".into());
+                }
+            }
+            // It's in the corner next to the edge. Lifting it isn't an offer to send it back.
+            "near" if self.dragging => {}
             _ => return false,
         }
         true
     }
 
     /// Something the page said. Whether it was meant for us.
-    pub fn answer(&mut self, t: &str, v: &Value) -> bool {
+    pub fn answer(&mut self, t: &str, v: &Value, proxy: &EventLoopProxy<UserEvent>) -> bool {
         match t {
             "shot_ready" => {
                 self.ready = true;
@@ -67,6 +85,22 @@ impl Corner {
                 flight::set_bounds(w, Rect { x: d.right() - width, y: d.bottom() - height - above, w: width, h: height });
                 w.set_visible(true);
                 let _ = wv.evaluate_script("enter()");
+            }
+            "shot_drag" => {
+                let Some((w, _)) = &self.window else { return true };
+                self.dragging = true;
+                let p = proxy.clone();
+                let ended = move |dropped| {
+                    let _ = p.send_event(UserEvent::Files(json!({ "t": "shot_dropped", "v": dropped })));
+                };
+                let failed = ended.clone();
+                let (files, picture) = (drag::DragItem::Files(vec![self.path.clone()]), drag::Image::Raw(self.picture.clone()));
+                let over = move |result, _| ended(matches!(result, drag::DragResult::Dropped));
+                // Windows comes back from this once the file has been let go.
+                if let Err(e) = drag::start_drag(w, files, picture, over, drag::Options::default()) {
+                    eprintln!("drag a screenshot: {e}");
+                    failed(false);
+                }
             }
             "shot_open" => open_url(&self.path.to_string_lossy()),
             "shot_gone" => *self = Corner::new(),
@@ -105,12 +139,15 @@ pub fn thumb(path: &Path, max: u32) -> Option<String> {
     std::fs::create_dir(&dir).ok()?;
     let out = dir.join("thumb.jpg");
     if ["png", "jpg", "jpeg", "heic", "gif", "webp", "tiff", "tif", "bmp"].contains(&kind.as_str()) {
-        let _ = Command::new("/usr/bin/sips").args(["-s", "format", "jpeg", "-s", "formatOptions", "80", "-Z", &max.to_string()]).arg(path).arg("--out").arg(&out).output();
+        let _ = Command::new("/usr/bin/sips").args(["-s", "format", "jpeg", "-s", "formatOptions", "80", "-s", "dpiWidth", "144", "-s", "dpiHeight", "144", "-Z", &max.to_string()]).arg(path).arg("--out").arg(&out).output();
     } else if is_video(path) {
         let _ = Command::new("/usr/bin/qlmanage").args(["-t", "-s", &max.to_string(), "-o"]).arg(&dir).arg(path).output();
     }
-    // Quick Look adds its own name and makes a PNG.
+    // Quick Look adds its own name and makes a PNG, without saying it's for a Retina screen.
     let made = std::fs::read_dir(&dir).ok().and_then(|mut d| d.next()?.ok()).map(|e| e.path());
+    if let Some(p) = made.as_ref().filter(|p| **p != out) {
+        let _ = Command::new("/usr/bin/sips").args(["-s", "dpiWidth", "144", "-s", "dpiHeight", "144"]).arg(p).output();
+    }
     let url = made.and_then(|p| data_url(if p == out { "jpeg" } else { "png" }, &std::fs::read(p).ok()?));
     let _ = std::fs::remove_dir_all(dir);
     url
@@ -132,6 +169,12 @@ pub fn thumb(path: &Path, max: u32) -> Option<String> {
 fn data_url(kind: &str, bytes: &[u8]) -> Option<String> {
     use base64::Engine;
     Some(format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// The picture in a data URL.
+fn picture_of(url: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(url.split_once(",")?.1).ok()
 }
 
 /// Shrink a PNG by averaging whole blocks of pixels.
@@ -182,4 +225,5 @@ fn a_thumbnail_keeps_its_shape_and_colors() {
     let info = reader.next_frame(&mut buf).unwrap();
     assert_eq!((info.width, info.height, &buf[..4]), (50, 25, &[10, 200, 30, 255][..]));
     assert!(smaller(b"nope", 50).is_none());
+    assert_eq!(picture_of(&data_url("png", &small).unwrap()), Some(small));
 }

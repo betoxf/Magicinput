@@ -238,6 +238,7 @@ fn run(mut cfg: Config) {
 
     log::info!("magicinput {} running as \"{}\"", env!("CARGO_PKG_VERSION"), cfg.name);
     log::info!("Looking for your other computer… (Ctrl+Alt+Esc / Control+Option+Esc brings the pointer back)");
+    platform::note_press(); // the first look takes longest
     if let Err(e) = platform::run_capture() {
         exit(&e);
     }

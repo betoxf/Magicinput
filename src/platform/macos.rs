@@ -595,18 +595,22 @@ pub fn idle_ms() -> u64 {
     (unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) } * 1000.0) as u64
 }
 
-static DRAG_BEFORE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// The drag pasteboard's revision when the button went down, or `NOT_YET`.
+static DRAG_BEFORE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(NOT_YET);
+const NOT_YET: isize = -1;
 
 /// A button went down, which may start a drag. Asking the pasteboard takes too long for the
-/// input thread.
+/// input thread, and until it has answered an earlier drag could pass for a new one.
 pub fn note_press() {
+    DRAG_BEFORE.store(NOT_YET, Ordering::SeqCst);
     std::thread::spawn(|| DRAG_BEFORE.store(clipboard::latest_drag().0, Ordering::SeqCst));
 }
 
 /// Whether files are being dragged since the button went down.
 pub fn dragging_files() -> bool {
     let (revision, files) = clipboard::latest_drag();
-    files && revision != DRAG_BEFORE.load(Ordering::SeqCst)
+    let before = DRAG_BEFORE.load(Ordering::SeqCst);
+    files && before != NOT_YET && revision != before
 }
 
 /// Whether macOS lets MagicInput record the screen. Never asks.

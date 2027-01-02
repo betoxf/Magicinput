@@ -403,7 +403,7 @@ pub fn run(background: bool) {
                 let Ok(m) = serde_json::from_str::<Value>(&msg) else { return };
                 let v = &m["v"];
                 let t = m["t"].as_str().unwrap_or("");
-                if flight.answer(t) || corner.answer(t, v) {
+                if flight.answer(t) || corner.answer(t, v, &proxy) {
                     return;
                 }
                 match m["t"].as_str().unwrap_or("") {
