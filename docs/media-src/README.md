@@ -24,8 +24,10 @@ r "logo.html?dark" 760,200 assets/brand/magicinput-logo-dark.png
 r airdrop.html 1200,630 images/airdrop-to-pc.png
 ```
 
-The demo (`images/demo.mp4` and `images/demo.gif`) is `demo.html` played frame by frame:
+The demo is `demo.html` played frame by frame: `images/demo.mp4` has every scene (1920x1080, 60 fps), `images/demo.gif` the best ones. It needs Google Chrome, ffmpeg and Playwright. Point `NODE_PATH` at the `node_modules` folder Playwright is in:
 
 ```bash
 NODE_PATH=$(npm root -g)/@playwright/mcp/node_modules node docs/media-src/render-demo.mjs
 ```
+
+`--sheet sheet.png` makes a contact sheet of every scene in a few seconds, and `--at 12.5,13 folder` single frames. Everything on screen is a function of the time, in `frame(t)`. Each `scene(…)` has its length, its caption and its moves, timed from its own start, so a longer scene just moves the later ones. The light at the edge is the shader of `src/ui/flight.html`: copy it over when that changes.

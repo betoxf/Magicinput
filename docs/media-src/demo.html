@@ -1,134 +1,700 @@
 <!doctype html><html><head><meta charset="utf-8"><style>
 /* The README demo: an animated scene drawn by frame(t), so it renders the same every time
-   (render-demo.mjs steps t and saves each frame). */
+   (render-demo.mjs steps t and saves each frame). Nothing here moves by itself: no CSS animations,
+   no timers. Every position is a function of t. All names and files are made up. */
+* { box-sizing: border-box; }
 html, body { margin: 0; width: 1280px; height: 720px; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: #0d0d0f;
+  -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision;
   background: radial-gradient(circle at 15% 10%, #cfd6ff 0, transparent 55%), radial-gradient(circle at 95% 95%, #fbd5ea 0, transparent 50%), linear-gradient(135deg, #e3e6ff 0%, #f4f2ff 50%, #fbeaf4 100%); }
-.abs { position: absolute; }
-#caption { left: 0; right: 0; top: 48px; text-align: center; font-size: 40px; font-weight: 800; letter-spacing: -.035em; }
-#stage { inset: 0; }
-.screen { border: 8px solid #1c1c1f; border-radius: 14px; overflow: hidden; background-size: cover; background-position: center; }
-#mac { left: 140px; top: 200px; width: 440px; height: 280px; background-image: linear-gradient(135deg, #1e3a8a, #7c3aed 55%, #f472b6); }
-#mac .menubar { left: 0; right: 0; top: 0; height: 14px; background: rgba(255,255,255,.55); }
-#mac .dock { left: 30%; right: 30%; bottom: 8px; height: 22px; border-radius: 7px; background: rgba(255,255,255,.4);
-  background-image: radial-gradient(circle, rgba(255,255,255,.95) 0 6px, transparent 7px); background-size: 20% 100%; background-repeat: repeat-x; background-position: center; }
-#macbase { left: 100px; top: 494px; width: 536px; height: 16px; background: #c7c7cc; clip-path: polygon(0 0, 100% 0, 96% 100%, 4% 100%); border-radius: 2px; }
-#pc { left: 690px; top: 180px; width: 460px; height: 300px; }
-#pcstand { left: 908px; top: 494px; width: 10px; height: 34px; background: #8e8e93; border-radius: 5px; }
-#pcfoot { left: 860px; top: 524px; width: 106px; height: 10px; background: #8e8e93; border-radius: 5px; }
-.win { background: #fff; border-radius: 9px; box-shadow: 0 10px 30px rgba(0,0,0,.25); overflow: hidden; }
-.win .title { height: 30px; display: flex; align-items: center; gap: 7px; padding: 0 12px; font-size: 13px; font-weight: 600; background: #f3f4f6; }
-.lights i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 5px; }
-.body { padding: 14px 16px; font-size: 18px; line-height: 1.5; }
-.sel { background: #bfdbfe; }
-#pcnotes { left: 760px; top: 230px; width: 320px; height: 170px; }
-#macnotes { left: 190px; top: 245px; width: 300px; height: 150px; }
-#downloads { left: 744px; top: 215px; width: 352px; height: 200px; }
-.row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; margin: 0 8px; border-radius: 7px; font-size: 14px; }
-.row .thumb { width: 30px; height: 24px; border-radius: 4px; background: #e5e7eb; }
-.row small { display: block; font-size: 12px; color: rgba(13,13,15,.5); }
-.row.new { background: #dbeafe; outline: 1.5px solid #60a5fa; }
-.photo { background: linear-gradient(180deg, #fdba74, #f472b6); }
-#phone { left: 40px; top: 380px; width: 82px; height: 166px; border: 6px solid #1c1c1f; border-radius: 20px; background: linear-gradient(180deg, #fdba74, #f472b6); }
-#phone::before { content: ''; position: absolute; left: 30px; top: 7px; width: 22px; height: 6px; border-radius: 3px; background: #1c1c1f; }
-#card { width: 64px; height: 50px; border-radius: 7px; background: #fff; box-shadow: 0 8px 18px rgba(0,0,0,.25); }
-#card::after { content: ''; position: absolute; inset: 5px; border-radius: 4px; background: linear-gradient(180deg, #fdba74, #f472b6); }
-#toast { left: 330px; top: 222px; width: 236px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.9); box-shadow: 0 8px 20px rgba(0,0,0,.18); font-size: 12px; }
-#toast b { display: block; font-size: 12.5px; }
-.chip { padding: 8px 14px; border-radius: 10px; background: #0d0d0f; color: #fff; font-size: 20px; font-weight: 700; }
-#cursor { width: 26px; height: 38px; }
-#click { width: 36px; height: 36px; border-radius: 50%; border: 3px solid rgba(37,99,235,.8); }
-#card2 { left: 0; top: 0; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
-#card2 svg { width: 120px; height: 120px; filter: drop-shadow(0 10px 22px rgba(0,0,0,.16)); }
-#card2 h1 { margin: 18px 0 0; font-size: 64px; letter-spacing: -.05em; }
-#card2 p { margin: 10px 0 0; font-size: 24px; color: rgba(13,13,15,.6); }
-#card2 .small { margin-top: 18px; font-size: 18px; color: rgba(13,13,15,.5); }
+.abs, .abs0 { position: absolute; } .abs0 { left: 0; top: 0; }
+[hidden] { display: none !important; }
+#caption { left: 0; right: 0; top: 38px; text-align: center; font-size: 47px; line-height: 58px; font-weight: 800; letter-spacing: -.04em; word-spacing: .07em; white-space: nowrap; }
+#caption span { display: inline-block; white-space: pre; }
+#stage { left: 0; top: 0; width: 1280px; height: 720px; transform-origin: 0 0; }
+
+/* ---- The devices */
+.screen { position: absolute; border: 9px solid #1c1c1f; overflow: hidden; }
+#mac, #pc, #phone { position: absolute; left: 0; top: 0; }
+#ms { left: 92px; top: 232px; width: 500px; height: 322px; border-radius: 17px 17px 10px 10px; background: linear-gradient(135deg, #1e3a8a, #7c3aed 55%, #f472b6); }
+#ms .menubar { left: 0; right: 0; top: 0; height: 17px; background: rgba(255,255,255,.6); font-size: 9.5px; line-height: 17px; font-weight: 500; }
+#ms .menubar b { position: absolute; left: 12px; } #ms .menubar i { position: absolute; right: 10px; font-style: normal; }
+#ms .menubar svg { position: absolute; right: 42px; top: 2.5px; width: 12px; height: 12px; }
+#ms .dock { left: 141px; width: 200px; bottom: 7px; height: 27px; border-radius: 9px; background: rgba(255,255,255,.34); display: flex; align-items: center; justify-content: center; gap: 7px; }
+#ms .dock u { width: 19px; height: 19px; border-radius: 5.5px; background: linear-gradient(180deg, rgba(255,255,255,.98), rgba(255,255,255,.72)); }
+#macbase { left: 42px; top: 554px; width: 600px; height: 17px; background: linear-gradient(180deg, #d9d9de, #b9b9c0); clip-path: polygon(0 0, 100% 0, 99% 55%, 96.5% 100%, 3.5% 100%, 1% 55%); }
+#macnotch { left: 300px; top: 554px; width: 84px; height: 6px; border-radius: 0 0 6px 6px; background: #a9a9b1; }
+#ps { left: 660px; top: 176px; width: 564px; height: 352px; border-radius: 15px; background: #2e7de0 center / cover; }
+#ps .taskbar { left: 0; right: 0; bottom: 0; height: 25px; background: rgba(10,26,58,.6); }
+#ps .taskbar u { position: absolute; top: 6px; width: 13px; height: 13px; border-radius: 3.5px; background: rgba(255,255,255,.88); }
+#ps .taskbar i { position: absolute; right: 11px; font: 500 9.5px/25px -apple-system, system-ui; color: #fff; }
+#ps .taskbar svg { position: absolute; right: 42px; top: 6.5px; width: 12px; height: 12px; }
+#pcstand { left: 934px; top: 528px; width: 16px; height: 42px; background: linear-gradient(180deg, #77777d, #96969c); }
+#pcfoot { left: 874px; top: 566px; width: 136px; height: 11px; background: #96969c; border-radius: 6px; }
+.ground { height: 26px; border-radius: 50%; background: radial-gradient(closest-side, rgba(40,30,90,.26), transparent); }
+#phone { transform-origin: 58px 226px; filter: drop-shadow(0 20px 30px rgba(30,20,80,.34)); }
+#hs { left: 58px; top: 226px; width: 210px; height: 424px; border-width: 8px; border-radius: 37px; background: linear-gradient(170deg, #fdba74, #f472b6 60%, #8b5cf6); }
+#hs .island { left: 66px; top: 8px; width: 62px; height: 17px; border-radius: 9px; background: #0d0d0f; z-index: 9; }
+#hs .home { left: 62px; bottom: 6px; width: 70px; height: 4px; border-radius: 2px; background: #0d0d0f; z-index: 9; }
+#hs .time { left: 24px; top: 9px; font-size: 11px; font-weight: 650; z-index: 9; }
+
+/* ---- Windows */
+.win { position: absolute; background: #fff; border-radius: 10px; box-shadow: 0 0 0 .5px rgba(0,0,0,.14), 0 12px 32px rgba(6,10,40,.32); overflow: hidden; }
+.win .title { position: relative; height: 27px; display: flex; align-items: center; gap: 7px; padding: 0 11px; font-size: 12px; font-weight: 650; background: #f3f4f6; }
+.pcw { border-radius: 8px; }
+.lights { display: inline-flex; gap: 5px; margin-right: 3px; } .lights i { width: 9.5px; height: 9.5px; border-radius: 50%; }
+.ctl { position: absolute; right: 11px; top: 9px; width: 46px; height: 9px; }
+.ctl path, .ctl rect { fill: none; stroke: #6b7280; stroke-width: 1.1; }
+.body { padding: 13px 15px; font-size: 19px; line-height: 1.45; letter-spacing: -.01em; }
+.caret { display: inline-block; width: 1.5px; height: 18px; margin-left: 1px; vertical-align: -3.5px; background: #2563eb; }
+.row { position: relative; display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 9px; margin: 3px 7px 0; border-radius: 7px; font-size: 13px; font-weight: 500; }
+.row .ic { flex: none; width: 24px; height: 29px; border-radius: 3.5px; background-size: cover; background-position: center; box-shadow: 0 0 0 .5px rgba(0,0,0,.16); }
+.row small { display: block; margin-top: 1px; font-size: 10.5px; font-weight: 400; color: rgba(13,13,15,.52); }
+.row s { position: absolute; inset: 0; border-radius: 7px; background: #dbeafe; box-shadow: inset 0 0 0 1.3px #60a5fa; z-index: -1; }
+.row { z-index: 0; }
+.ext { display: grid; place-items: end center; padding-bottom: 4px; background: linear-gradient(160deg, #fff, #e1e7f4); font-size: 7.5px; font-weight: 750; color: #5d6477; }
+
+/* ---- Files on their way: the look of src/ui/flight.html */
+.light { position: absolute; }
+.card { position: absolute; left: 0; top: 0; width: 68px; height: 84px; margin: -42px 0 0 -34px; filter: drop-shadow(0 0 12px rgba(190,215,255,.75)) drop-shadow(0 7px 12px rgba(8,16,48,.35)); }
+.card .paper { position: absolute; inset: 0; border-radius: 9px; border: 2.5px solid #fff; background-size: cover; background-position: center; }
+.card .air { position: absolute; right: -9px; bottom: -8px; width: 27px; height: 27px; }
+.folder { position: absolute; left: 0; top: 0; width: 88px; height: 72px; margin: -36px 0 0 -44px; filter: drop-shadow(0 0 16px rgba(170,205,255,.6)) drop-shadow(0 8px 14px rgba(8,16,48,.3)); }
+.label { position: absolute; left: 0; top: 0; width: max-content; padding: 7px 14px; border-radius: 17px; background: rgba(252,252,255,.94); box-shadow: 0 0 26px rgba(170,205,255,.45), 0 3px 12px rgba(8,16,48,.2);
+  text-align: center; font-size: 13.5px; font-weight: 620; line-height: 1.28; white-space: nowrap; }
+.label div + div { font-size: 12px; font-weight: 500; color: rgba(13,13,15,.62); }
+
+/* ---- Keys */
+.keys { position: absolute; left: 342px; top: 596px; display: flex; gap: 9px; }
+.key { width: 56px; height: 52px; border-radius: 12px; display: grid; place-items: center; font-size: 25px; font-weight: 650; color: #fff; background: linear-gradient(180deg, #2c2c31, #0d0d0f); }
+#board { left: 148px; top: 590px; width: 388px; height: 110px; padding: 7px; border-radius: 14px; background: linear-gradient(180deg, #dcdce2, #c9c9d1); box-shadow: 0 12px 26px rgba(40,30,90,.2), inset 0 1px 0 #fff; }
+#board i { position: absolute; height: 21px; border-radius: 5px; background: #1f1f24; color: rgba(255,255,255,.86); font: 600 9px/21px -apple-system, system-ui; text-align: center; }
+#board i u { position: absolute; inset: 0; border-radius: 5px; background: #4f7dff; color: #fff; text-decoration: none; box-shadow: 0 0 12px rgba(79,125,255,.9); }
+
+/* ---- Screenshot */
+#dim { inset: 0; } #dim path { fill: rgba(8,12,30,.46); fill-rule: evenodd; }
+#marquee { border: 1.6px solid #fff; box-shadow: 0 0 0 .5px rgba(0,0,0,.4); }
+#flashbox { background: #fff; }
+#shot { padding: 3px; border-radius: 7px; background: #fff; box-shadow: 0 0 0 .5px rgba(0,0,0,.16), 0 4px 16px rgba(0,0,0,.34); width: 134px; height: 83px; }
+#shot div, .pic { border-radius: 4.5px; background-size: cover; background-position: center; } #shot div { width: 100%; height: 100%; }
+.ln { position: absolute; height: 6px; border-radius: 3px; background: #e3e5ea; }
+
+/* ---- Phone screens */
+.ph { position: absolute; inset: 0; background: #fff; overflow: hidden; }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; height: 262px; border-radius: 20px 20px 0 0; background: rgba(246,246,250,.98); box-shadow: 0 -8px 30px rgba(0,0,0,.2); }
+.sheet h4 { position: absolute; left: 15px; top: 15px; margin: 0; font-size: 15px; letter-spacing: -.02em; }
+.sheet .done { position: absolute; right: 15px; top: 16px; font-size: 13px; font-weight: 600; color: #0a7aff; }
+.sheet h5 { position: absolute; left: 15px; margin: 0; font-size: 11px; font-weight: 600; color: rgba(13,13,15,.5); }
+.who { position: absolute; width: 84px; text-align: center; font-size: 11px; font-weight: 550; line-height: 14px; }
+.who > svg { display: block; width: 58px; height: 58px; margin: 0 auto 6px; overflow: visible; }
+.who em { display: block; font-style: normal; font-weight: 650; color: #0a7aff; }
+.app { position: absolute; width: 44px; text-align: center; font-size: 9.5px; font-weight: 500; } .app svg, .app u { display: block; width: 40px; height: 40px; margin: 0 auto 4px; border-radius: 10px; }
+.touch { position: absolute; left: 0; top: 0; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%; background: rgba(40,40,52,.3); box-shadow: 0 0 0 1.5px rgba(255,255,255,.75), 0 2px 8px rgba(0,0,0,.25); z-index: 20; }
+.bub { position: absolute; padding: 8px 12px; border-radius: 16px; font-size: 13px; line-height: 1.32; letter-spacing: -.01em; }
+
+/* ---- AirDrop on the PC: src/ui/airdrop.html */
+#airwin { width: 360px; height: 260px; border-radius: 10px; background: #e6e6e7; color: #333; box-shadow: 0 0 0 .5px rgba(0,0,0,.22), 0 18px 46px rgba(0,0,0,.38); transform-origin: 0 0; }
+#airwin h2 { position: absolute; left: 54px; top: 15px; margin: 0; font-size: 16px; line-height: 21px; font-weight: 650; }
+#airwin .as { position: absolute; left: 54px; top: 37px; font-size: 12px; line-height: 16px; color: #636363; }
+#airwin hr { position: absolute; height: 1px; border: 0; margin: 0; background: #c7c7c7; }
+#airwin .one { position: absolute; top: 80px; width: 86px; text-align: center; font-size: 12.5px; line-height: 16px; font-weight: 500; }
+#airwin .one > svg { display: block; width: 46px; height: 46px; margin: 0 auto 8px; overflow: visible; }
+#airwin .one em { display: block; font-style: normal; font-weight: 650; color: #2f70e6; }
+#airwin .close { position: absolute; right: 12px; top: 221px; width: 72px; height: 26px; border-radius: 6px; background: #cfcfcf; font-size: 13px; line-height: 26px; text-align: center; }
+#menu { width: 168px; padding: 5px; border-radius: 8px; background: rgba(250,250,252,.98); box-shadow: 0 0 0 .5px rgba(0,0,0,.2), 0 10px 28px rgba(0,0,0,.3); transform-origin: 0 0; }
+#menu div { position: relative; height: 24px; padding: 0 10px 0 31px; border-radius: 5px; font-size: 12.5px; line-height: 24px; font-weight: 500; }
+#menu div svg { position: absolute; left: 7px; top: 3.5px; width: 17px; height: 17px; }
+#menu s { position: absolute; left: 5px; top: 29px; width: 158px; height: 24px; border-radius: 5px; background: #dbe7fd; }
+
+/* ---- The MagicInput panel */
+.panel { zoom: 1.16; width: 244px; height: 196px; border-radius: 15px; background: linear-gradient(160deg, #f4f5ff, #fdf0f7); box-shadow: 0 0 0 .5px rgba(0,0,0,.16), 0 14px 34px rgba(6,10,40,.36); }
+.panel > * { position: absolute; }
+.panel h3 { left: 46px; top: 9px; margin: 0; font-size: 13px; letter-spacing: -.01em; }
+.panel .st { left: 46px; top: 26.5px; font-size: 9.9px; letter-spacing: -.015em; color: rgba(13,13,15,.6); white-space: nowrap; } .panel .st u { display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; vertical-align: 1px; }
+.panel .pw { left: 205px; top: 10px; width: 29px; height: 29px; }
+.panel .disp { left: 10px; top: 50px; width: 224px; height: 86px; border-radius: 12px; background: rgba(255,255,255,.78); }
+.panel .d { position: absolute; border-radius: 4px; }
+.panel .hint { left: 0; right: 0; top: 118px; text-align: center; font-size: 9.5px; color: rgba(13,13,15,.55); white-space: nowrap; }
+.panel .up { left: 10px; top: 143px; width: 224px; height: 43px; border-radius: 12px; background: rgba(255,255,255,.78); }
+.panel .up span { position: absolute; left: 11px; top: 14px; font-size: 9.9px; letter-spacing: -.015em; font-weight: 600; white-space: nowrap; }
+.panel .up b { position: absolute; right: 7px; top: 8px; width: 72px; height: 27px; border-radius: 9px; background: #0d0d0f; color: #fff; font-size: 10.5px; line-height: 27px; text-align: center; }
+.panel .up i { position: absolute; left: 11px; top: 32px; height: 3.5px; border-radius: 2px; background: #3b6cf6; }
+
+/* ---- Title and end */
+#card2 { inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+#card2 svg { width: 140px; height: 140px; overflow: visible; filter: drop-shadow(0 12px 26px rgba(40,30,90,.2)); }
+#card2 h1 { margin: 20px 0 0; font-size: 78px; line-height: 1.1; letter-spacing: -.055em; }
+#card2 p { margin: 8px 0 0; font-size: 31px; font-weight: 500; letter-spacing: -.02em; color: rgba(13,13,15,.64); }
+#card2 .small { margin-top: 24px; font-size: 21px; color: rgba(13,13,15,.56); }
+#tm { left: 0; right: 0; bottom: 22px; text-align: center; font-size: 12px; color: rgba(13,13,15,.4); }
 </style></head><body>
-<div id="caption" class="abs"></div>
+<svg width="0" height="0" style="position:absolute"><defs>
+  <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E6E6E9"/></linearGradient>
+  <linearGradient id="blue" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4cb4ff"/><stop offset="1" stop-color="#0a6cf5"/></linearGradient>
+  <linearGradient id="sky" x1="0" y1="0" x2=".4" y2="1"><stop offset="0" stop-color="#bfe3f4"/><stop offset=".45" stop-color="#4f8fc4"/><stop offset="1" stop-color="#163a63"/></linearGradient>
+  <linearGradient id="dune" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1e3a8a"/><stop offset=".55" stop-color="#7c3aed"/><stop offset="1" stop-color="#f472b6"/></linearGradient>
+  <linearGradient id="dusk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b7cde4"/><stop offset="1" stop-color="#8c93c6"/></linearGradient>
+  <radialGradient id="pcwall" cx=".5" cy=".42" r=".85"><stop offset="0" stop-color="#a9dbff"/><stop offset=".42" stop-color="#2e7de0"/><stop offset="1" stop-color="#08245e"/></radialGradient>
+  <linearGradient id="fold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fd0ff"/><stop offset="1" stop-color="#3f92f5"/></linearGradient>
+  <symbol id="mark" viewBox="240 290 545 445"><path d="M341 306 H529 A86 86 0 0 1 615 392 V580 A86 86 0 0 1 529 666 H341 A86 86 0 0 1 255 580 V392 A86 86 0 0 1 341 306 Z M495 358 H683 A86 86 0 0 1 769 444 V632 A86 86 0 0 1 683 718 H495 A86 86 0 0 1 409 632 V444 A86 86 0 0 1 495 358 Z" fill-rule="evenodd"/></symbol>
+  <symbol id="wave" viewBox="0 0 52 52"><circle cx="26" cy="26" r="26" fill="url(#blue)"/><g fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="M21.7 31.2a6 6 0 1 1 8.6 0M18.3 35a11 11 0 1 1 15.4 0M15 38.8a16 16 0 1 1 22 0"/></g><circle cx="26" cy="27" r="2.4" fill="#fff"/></symbol>
+  <symbol id="iphone" viewBox="0 0 34 34"><circle cx="17" cy="17" r="17" fill="#fff"/><rect x="12.3" y="7.4" width="9.4" height="19.2" rx="2" fill="#10151d"/><rect x="12.9" y="8" width="8.2" height="18" rx="1.5" fill="url(#sky)"/><rect x="15.6" y="8.8" width="2.8" height=".9" rx=".45" fill="#10151d"/></symbol>
+  <symbol id="imac" viewBox="0 0 34 34"><circle cx="17" cy="17" r="17" fill="#fff"/><rect x="8.8" y="10" width="16.4" height="11" rx="1" fill="#10151d"/><rect x="9.4" y="10.6" width="15.2" height="9.6" rx=".5" fill="url(#dune)"/><path d="M6.6 21h20.8l-.5 1.3a1 1 0 0 1-.9.6H8a1 1 0 0 1-.9-.6z" fill="#aeb3ba"/></symbol>
+  <symbol id="ipc" viewBox="0 0 34 34"><circle cx="17" cy="17" r="17" fill="#fff"/><rect x="7.6" y="9" width="18.8" height="12.2" rx="1.2" fill="#10151d"/><rect x="8.3" y="9.7" width="17.4" height="10.8" rx=".6" fill="url(#pcwall)"/><path d="M15.8 21.2h2.4v2.6h2.6v1.2h-7.6v-1.2h2.6z" fill="#8e8e93"/></symbol>
+  <symbol id="nobody" viewBox="0 0 34 34"><clipPath id="round"><circle cx="17" cy="17" r="17"/></clipPath><g clip-path="url(#round)"><rect width="34" height="34" fill="url(#dusk)"/><circle cx="17" cy="12.8" r="6.3" fill="#fff"/><ellipse cx="17" cy="29" rx="11" ry="6.8" fill="#fff"/></g></symbol>
+  <symbol id="folder" viewBox="0 0 84 68"><path d="M4 12a7 7 0 0 1 7-7h17a7 7 0 0 1 5 2l5 5h35a7 7 0 0 1 7 7v38a7 7 0 0 1-7 7H11a7 7 0 0 1-7-7z" fill="#2f78d6"/><path d="M4 24a6 6 0 0 1 6-6h64a6 6 0 0 1 6 6v33a7 7 0 0 1-7 7H11a7 7 0 0 1-7-7z" fill="url(#fold)"/><path d="M42 29v19M34 41l8 8 8-8" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity=".92"/></symbol>
+  <symbol id="arrow" viewBox="0 0 26 38"><path d="M2 2 V30 L9 23.4 L13.8 34 L18.4 31.9 L13.6 21.6 L23 21 Z" fill="#111" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/></symbol>
+  <symbol id="appicon" viewBox="96 96 832 832"><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)" stroke="rgba(0,0,0,.08)" stroke-width="6"/><svg x="240" y="290" width="545" height="445" viewBox="240 290 545 445"><use href="#mark" x="240" y="290" width="545" height="445" fill="#111114"/></svg></symbol>
+</defs></svg>
+
 <div id="stage" class="abs">
-  <div id="mac" class="abs screen"><div class="abs menubar"></div><div class="abs dock"></div></div>
-  <div id="macbase" class="abs"></div>
-  <div id="pc" class="abs screen"></div><div id="pcstand" class="abs"></div><div id="pcfoot" class="abs"></div>
-  <div id="pcnotes" class="abs win"><div class="title">Notes</div><div class="body" id="pctext"></div></div>
-  <div id="macnotes" class="abs win"><div class="title lights"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i>Notes</div><div class="body" id="mactext"></div></div>
-  <div id="downloads" class="abs win"><div class="title">📁&nbsp;Downloads</div>
-    <div class="row new" id="newrow"><span class="thumb photo"></span><span><b>IMG_2048.HEIC</b><small>Just now · from your iPhone</small></span></div>
-    <div class="row"><span class="thumb"></span><span>budget.xlsx<small>Yesterday</small></span></div>
-    <div class="row"><span class="thumb"></span><span>notes.pdf<small>Monday</small></span></div></div>
-  <div id="toast" class="abs"><b>MagicInput</b>Sending IMG_2048.HEIC to your PC…</div>
-  <div id="phone" class="abs"></div>
-  <div id="card" class="abs"></div>
-  <div id="chip" class="abs chip"></div>
-  <div id="click" class="abs"></div>
-  <svg id="cursor" class="abs" viewBox="0 0 26 38"><path d="M2 2 V30 L9 23.4 L13.8 34 L18.4 31.9 L13.6 21.6 L23 21 Z" fill="#111" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/></svg>
+  <div id="mac"><div class="abs ground" style="left:30px;top:560px;width:624px"></div>
+    <div id="macbase" class="abs"></div><div id="macnotch" class="abs"></div>
+    <div id="ms" class="screen"><div class="abs menubar"><b id="menuapp">Notes</b><svg><use href="#mark"/></svg><i>9:41</i></div><div class="abs dock"><u></u><u></u><u></u><u></u><u></u><u></u></div></div>
+  </div>
+  <div id="pc"><div class="abs ground" style="left:824px;top:566px;width:236px"></div>
+    <div id="pcstand" class="abs"></div><div id="pcfoot" class="abs"></div>
+    <div id="ps" class="screen"><div class="abs taskbar"><u style="left:224px"></u><u style="left:245px"></u><u style="left:266px"></u><u style="left:287px"></u><u style="left:308px"></u><svg fill="#fff"><use href="#mark"/></svg><i>9:41</i></div></div>
+  </div>
+  <div id="board" class="abs"></div>
+  <div id="phone"><div id="hs" class="screen"><div class="abs time">9:41</div><div class="abs island"></div><div class="abs home"></div></div></div>
+  <div id="over" class="abs0"></div>
 </div>
+<div id="caption" class="abs"></div>
 <div id="card2" class="abs">
-  <svg viewBox="96 96 832 832"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E6E6E9"/></linearGradient></defs><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)" stroke="rgba(0,0,0,.08)" stroke-width="6"/><path d="M341 306 H529 A86 86 0 0 1 615 392 V580 A86 86 0 0 1 529 666 H341 A86 86 0 0 1 255 580 V392 A86 86 0 0 1 341 306 Z M495 358 H683 A86 86 0 0 1 769 444 V632 A86 86 0 0 1 683 718 H495 A86 86 0 0 1 409 632 V444 A86 86 0 0 1 495 358 Z" fill="#111114" fill-rule="evenodd"/></svg>
-  <h1>MagicInput</h1>
-  <p id="cardline">One keyboard and mouse for your Mac and PC.</p>
+  <svg id="icon" viewBox="96 96 832 832"><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)" stroke="rgba(0,0,0,.08)" stroke-width="6"/><path id="iconmark" fill="#111114" fill-rule="evenodd"/></svg>
+  <h1 id="cardname">MagicInput</h1>
+  <p id="cardline"></p>
   <div class="small" id="cardsmall">Free for personal use · github.com/betoxf/Magicinput</div>
 </div>
+<div id="tm" class="abs">AirDrop and iPhone are trademarks of Apple Inc. MagicInput isn’t affiliated with Apple.</div>
+
+<script id="glsl" type="x-shader">/* The light of src/ui/flight.html, unchanged. */
+  precision highp float;
+  uniform vec2 size, way;
+  uniform float scale, time, power, middle, flash, rainbow, progress, lost;
+
+  float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+  }
+  float clouds(vec2 p) { return noise(p) * .55 + noise(p * 2.1 + 3.7) * .3 + noise(p * 4.3 + 9.1) * .15; }
+  vec3 spectrum(float h) { return clamp(.5 + .5 * cos(6.2832 * (h + vec3(0., .33, .67))), 0., 1.); }
+
+  void main() {
+    vec2 p = gl_FragCoord.xy / scale; p.y = size.y - p.y;
+    float d = way.x > .5 ? size.x - p.x : way.x < -.5 ? p.x : way.y > .5 ? size.y - p.y : p.y;
+    float deep = way.x != 0. ? size.x : size.y, span = way.x != 0. ? size.y : size.x;
+    float along = way.x != 0. ? p.y : p.x, a = along - middle;
+
+    float drift = clouds(vec2(a * .007, d * .010 - time * .22));
+    float swell = clouds(vec2(a * .0035 + 7., time * .16));
+    float high = mix(20., 175., power) * (.74 + .5 * swell) * (1. + flash * .5);
+    float wide = mix(120., 285., power) * (.88 + .24 * drift) * (1. + flash * .25);
+    float r = length(vec2(a / wide, d / high));
+
+    float core = exp(-r * r * 2.1);
+    float halo = exp(-r * 1.55) * (.72 + .5 * drift);
+    float seam = exp(-d / (2.5 + 9. * power)) * exp(-a * a / (wide * wide * 1.5));
+    float light = 1. - exp(-(core * (2.1 + flash) + halo * .78 + seam * 1.3));
+    light *= smoothstep(0., .22, power + flash);
+
+    vec3 rim = mix(vec3(.50, .66, 1.), vec3(.86, .68, 1.), smoothstep(-.9, 1.1, sin(a * .011 + time * .35 + d * .008)));
+    vec3 tint = mix(rim, vec3(.66, .82, 1.), smoothstep(.0, .45, halo));
+    tint = mix(tint, vec3(1.), smoothstep(.06, .95, core + seam * .6));
+
+    float ring = length(vec2(a, d + 46.)), radius = mix(40., 420., rainbow), band = (ring - radius) / mix(16., 46., rainbow);
+    float arc = exp(-band * band * 1.6) * sin(3.1416 * clamp(rainbow, 0., 1.)) * .36 * smoothstep(-.1, .35, d / 60. + .2);
+    vec3 bow = mix(spectrum(.02 - band * .24), vec3(1.), .3);
+
+    float dust = 0.;
+    for (int i = 0; i < 2; i++) {
+      float k = float(i), cell = 21. + 12. * k;
+      vec2 q = vec2(a + sin(time * .3 + d * .02) * 5., d - time * (9. + 7. * k)) / cell, id = floor(q), f = fract(q) - .5;
+      float h = hash(id + 17. * k), on = step(.60, h);
+      vec2 at = (vec2(hash(id + 3.1), hash(id + 8.7)) - .5) * .7;
+      float tw = .45 + .55 * sin(time * (1.5 + 3. * h) + h * 40.);
+      dust += on * tw * smoothstep((1.5 + .5 * k) / cell, .2 / cell, length(f - at));
+    }
+    dust *= exp(-r * .62) * smoothstep(.1, .5, power + flash) * .95;
+
+    float line = progress > 0. ? smoothstep(progress * 190. + 6., progress * 190. - 6., abs(a)) * exp(-d / 3.) : 0.;
+    vec3 linecolor = mix(vec3(1.), vec3(1., .42, .42), lost);
+    tint = mix(tint, vec3(1., .62, .62), lost * .55 * (1. - core));
+
+    float fade = smoothstep(deep, deep * .45, d) * smoothstep(0., 90., along) * smoothstep(0., 90., span - along);
+    float dim = .36 * clamp(power + flash * .3, 0., 1.) * exp(-r * .42) * fade;
+    vec4 c = vec4(vec3(.06, .11, .34) * dim, dim);
+    c = vec4(bow * arc + c.rgb * (1. - arc), arc + c.a * (1. - arc));
+    light *= fade;
+    c = vec4(tint * light + c.rgb * (1. - light), light + c.a * (1. - light));
+    float add = clamp(dust + line, 0., 1.) * fade;
+    c = vec4(mix(vec3(1.), linecolor, step(.01, line)) * add + c.rgb * (1. - add), add + c.a * (1. - add));
+    c.rgb += (hash(gl_FragCoord.xy + fract(time)) - .5) / 200. * c.a;
+    gl_FragColor = c;
+  }
+</script>
 <script>
+'use strict';
 const $ = id => document.getElementById(id);
-const clamp = v => Math.max(0, Math.min(1, v));
-const ease = v => { v = clamp(v); return v < .5 ? 4 * v * v * v : 1 - Math.pow(-2 * v + 2, 3) / 2; };
-// 0 -> 1 between a and b (eased), and a fade that is 1 from a to b with short ramps.
-const prog = (t, a, b) => ease((t - a) / (b - a));
-const fade = (t, a, b, r = .3) => clamp(Math.min((t - a) / r, (b - t) / r));
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 const lerp = (p, q, k) => p + (q - p) * k;
-const set = (id, o) => { const e = $(id); for (const [k, v] of Object.entries(o)) e.style[k] = typeof v === 'number' && k !== 'opacity' ? v + 'px' : v; };
-// Windows-style desktop for the PC (made up, no logo).
-$('pc').style.backgroundImage = `url('data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice"><defs><radialGradient id="b" cx=".5" cy=".42" r=".85"><stop offset="0" stop-color="#a9dbff"/><stop offset=".42" stop-color="#2e7de0"/><stop offset="1" stop-color="#08245e"/></radialGradient><linearGradient id="p" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#eef8ff" stop-opacity=".9"/><stop offset="1" stop-color="#3a8ef0" stop-opacity=".15"/></linearGradient></defs><rect width="160" height="100" fill="url(#b)"/><g transform="translate(80 44)" fill="url(#p)"><ellipse rx="12" ry="28" transform="rotate(-36)"/><ellipse rx="12" ry="29"/><ellipse rx="12" ry="28" transform="rotate(36)"/><ellipse rx="10" ry="24" transform="rotate(-72)" opacity=".6"/><ellipse rx="10" ry="24" transform="rotate(72)" opacity=".6"/></g><rect y="91" width="160" height="9" fill="#0a1a3a" fill-opacity=".55"/><g fill="#fff" fill-opacity=".85"><rect x="66" y="93" width="5" height="5" rx="1.2"/><rect x="73" y="93" width="5" height="5" rx="1.2"/><rect x="80" y="93" width="5" height="5" rx="1.2"/><rect x="87" y="93" width="5" height="5" rx="1.2"/></g></svg>`)}')`;
+const smooth = v => { v = clamp(v); return v * v * (3 - 2 * v); };
+// How a hand moves: no jerk at either end.
+const glide = v => { v = clamp(v); return v * v * v * (10 + v * (6 * v - 15)); };
+const ease = v => { v = clamp(v); return v < .5 ? 4 * v * v * v : 1 - Math.pow(-2 * v + 2, 3) / 2; };
+const out = v => 1 - Math.pow(1 - clamp(v), 4);
+// 0 -> 1 with a little overshoot, settled after about half a second.
+const spring = s => s <= 0 ? 0 : 1 - Math.exp(-9.5 * s) * (Math.cos(11 * s) + .86 * Math.sin(11 * s));
+// 0 -> 1 from a to b.
+const prog = (t, a, b, f = ease) => f(clamp((t - a) / (b - a)));
+// 1 from a to b, with short ramps inside.
+const fade = (t, a, b, r = .25, q = r) => clamp(Math.min((t - a) / r, (b - t) / q));
+const bezier = (x1, y1, x2, y2) => x => {
+  x = clamp(x); if (x === 0 || x === 1) return x;
+  const f = (a, b, s) => 3 * a * s * (1 - s) * (1 - s) + 3 * b * s * s * (1 - s) + s * s * s;
+  let lo = 0, hi = 1, s = x;
+  for (let i = 0; i < 40; i++) { if (f(x1, x2, s) < x) lo = s; else hi = s; s = (lo + hi) / 2; }
+  return f(y1, y2, s);
+};
+// Like animate() with keyframes [offset, {values}, easing to the next one], read at any moment.
+const keyed = (k, frames) => {
+  k = clamp(k);
+  let i = 0; while (i < frames.length - 2 && k >= frames[i + 1][0]) i++;
+  const [a, p, e] = frames[i], [b, q] = frames[i + 1], m = (e || (v => v))(clamp((k - a) / (b - a))), r = {};
+  for (const n in q) r[n] = lerp(p[n] ?? q[n], q[n], m);
+  return r;
+};
+// A value that chases its targets [when, target, speed], as in flight.html, in closed form.
+const chase = (t, v, steps) => {
+  let when = null, to = v, speed = 1;
+  for (const [T, next, s] of steps) { if (t < T) break; if (when !== null) v = to + (v - to) * Math.exp(-(T - when) * speed); when = T; to = next; speed = s; }
+  return when === null ? v : to + (v - to) * Math.exp(-(t - when) * speed);
+};
+// Pictures (svg) have no `hidden` of their own, so this sets the attribute.
+const hide = (e, off = true) => { if (typeof e === 'string') e = $(e); if (e._off !== off) { e._off = off; e.toggleAttribute('hidden', off); } return off; };
+const put = (e, { x = 0, y = 0, s = 1, sx = 1, sy = 1, r = 0, o = 1 }) => {
+  if (typeof e === 'string') e = $(e);
+  if (hide(e, o <= .002 || s <= .002)) return;
+  e.style.opacity = o;
+  e.style.transform = `translate(${x.toFixed(3)}px,${y.toFixed(3)}px) rotate(${r.toFixed(3)}deg) scale(${(s * sx).toFixed(5)},${(s * sy).toFixed(5)})`;
+};
+const text = (e, v) => { if (typeof e === 'string') e = $(e); if (e.textContent !== v) e.textContent = v; };
+const html = (e, v) => { if (typeof e === 'string') e = $(e); if (e._html !== v) { e._html = v; e.innerHTML = v; } };
+
+// ---- Pictures, all drawn here
+const ART = {
+  poster: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 136 168"><rect width="136" height="168" fill="#14213d"/><circle cx="82" cy="66" r="42" fill="#ff6b4a"/><path d="M0 168V104a68 68 0 0 1 68 64z" fill="#ffc53d"/><path d="M136 168v-76a76 76 0 0 0-76 76z" fill="#4f7dff"/><circle cx="36" cy="38" r="15" fill="#f9f4ec"/><g fill="#f9f4ec" font-family="system-ui" font-weight="800" letter-spacing="-.6"><text x="12" y="140" font-size="21">OPEN</text><text x="12" y="158" font-size="21">STUDIO</text></g></svg>`,
+  sketch: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 136 168"><rect width="136" height="168" fill="#f7efe2"/><path d="M20 120C40 40 70 150 90 70s30 20 30 20" fill="none" stroke="#14213d" stroke-width="7" stroke-linecap="round"/><circle cx="96" cy="42" r="14" fill="#ff6b4a"/></svg>`,
+  colors: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 136 168"><rect width="136" height="168" fill="#fff"/><rect width="136" height="42" fill="#14213d"/><rect y="42" width="136" height="42" fill="#4f7dff"/><rect y="84" width="136" height="42" fill="#ff6b4a"/><rect y="126" width="136" height="42" fill="#ffc53d"/></svg>`,
+  photo: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 136 168" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b6fd6"/><stop offset=".4" stop-color="#f7a072"/><stop offset=".62" stop-color="#ffd9a0"/></linearGradient><linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6a77e"/><stop offset="1" stop-color="#3c3f8f"/></linearGradient></defs><rect width="136" height="168" fill="url(#s)"/><circle cx="84" cy="84" r="17" fill="#fff4d6"/><path d="M0 92l26-20 20 14 24-26 30 30 18-12 18 14v20H0z" fill="#8a5fa8"/><path d="M0 104l36-14 40 12 30-10 30 8v12H0z" fill="#553f86"/><rect y="106" width="136" height="62" fill="url(#w)"/><path d="M66 112h36M72 121h24M62 131h40M76 142h18" stroke="#ffe6bd" stroke-width="2.4" stroke-linecap="round" opacity=".75"/><path d="M0 168v-34c18-6 34 4 48 34z" fill="#251f4d"/></svg>`,
+  map: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 136 168"><rect width="136" height="168" fill="#fbfaf4"/><rect x="10" y="34" width="116" height="122" rx="6" fill="#cfe8c6"/><path d="M10 120c30-20 46 12 74-8s24-34 42-30v68a6 6 0 0 1-6 6H16a6 6 0 0 1-6-6z" fill="#a9d6e8"/><g fill="none" stroke="#8fbf86" stroke-width="2"><path d="M24 58c18-14 42-10 46 8s-26 24-40 14-14-16-6-22z"/><path d="M34 62c10-7 24-5 27 4s-14 13-23 8-10-8-4-12z"/></g><path d="M26 140C40 110 66 128 74 98S98 74 108 52" fill="none" stroke="#e5484d" stroke-width="4" stroke-linecap="round" stroke-dasharray="1 8"/><path d="M108 54c-9-11-10-14-10-18a10 10 0 0 1 20 0c0 4-1 7-10 18z" fill="#e5484d"/><circle cx="108" cy="36" r="3.6" fill="#fff"/><text x="11" y="24" font-family="system-ui" font-weight="800" font-size="16" letter-spacing="-.4" fill="#23412b">Lake trail</text></svg>`,
+  chart: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 154"><rect width="256" height="154" fill="#fff"/><text x="16" y="27" font-family="system-ui" font-weight="700" font-size="14" letter-spacing="-.2" fill="#0d0d0f">Visitors this week</text><path d="M16 58h224M16 84h224M16 110h224" stroke="#eceef3" stroke-width="1.2"/><g fill="#a9c1ff">${[38, 50, 44, 66, 58, 84, 72].map((h, i) => `<rect x="${20 + i * 32}" y="${128 - h}" width="20" height="${h}" rx="5"${i === 5 ? ' fill="#3b6cf6"' : ''}/>`).join('')}</g><g font-family="system-ui" font-size="9.5" font-weight="500" fill="#8a90a0" text-anchor="middle">${[...'MTWTFSS'].map((d, i) => `<text x="${30 + i * 32}" y="144">${d}</text>`).join('')}</g></svg>`,
+  wall: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 98" preserveAspectRatio="xMidYMid slice"><defs><radialGradient id="b" cx=".5" cy=".42" r=".85"><stop offset="0" stop-color="#a9dbff"/><stop offset=".42" stop-color="#2e7de0"/><stop offset="1" stop-color="#08245e"/></radialGradient><linearGradient id="p" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#eef8ff" stop-opacity=".9"/><stop offset="1" stop-color="#3a8ef0" stop-opacity=".15"/></linearGradient></defs><rect width="160" height="98" fill="url(#b)"/><g transform="translate(80 44)" fill="url(#p)"><ellipse rx="12" ry="28" transform="rotate(-36)"/><ellipse rx="12" ry="29"/><ellipse rx="12" ry="28" transform="rotate(36)"/><ellipse rx="10" ry="24" transform="rotate(-72)" opacity=".6"/><ellipse rx="10" ry="24" transform="rotate(72)" opacity=".6"/></g></svg>`,
+};
+const url = name => `url("data:image/svg+xml,${encodeURIComponent(ART[name])}")`;
+$('ps').style.backgroundImage = url('wall');
+const paint = root => root.querySelectorAll('[data-art]').forEach(e => e.style.backgroundImage = url(e.dataset.art));
+
+// ---- What's on the screens
+const MAC = { x: 101, y: 241, w: 482, h: 304 }, PC = { x: 669, y: 185, w: 546, h: 334 }, PHONE = { x: 65.5, y: 219.5, w: 194, h: 408, k: .94 };
+const add = (to, markup) => $(to).insertAdjacentHTML('beforeend', markup);
+const win = (id, os, title, x, y, w, h, body, origin = '50% 50%') => `<div id="${id}" class="win ${os}w" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;transform-origin:${origin}"><div class="title">${os === 'mac'
+  ? '<span class="lights"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></span>' + title
+  : title + '<svg class="ctl" viewBox="0 0 46 9"><path d="M1 4.5h8M37 .8l7.4 7.4M44.4.8L37 8.2"/><rect x="19" y=".8" width="7.4" height="7.4" rx="1"/></svg>'}</div>${body}</div>`;
+const row = (id, art, name, when) => `<div class="row" id="${id}"><s></s><span class="ic ${art.startsWith('.') ? 'ext' : ''}" ${art.startsWith('.') ? '' : `data-art="${art}"`}>${art.startsWith('.') ? art.slice(1) : ''}</span><span>${name}<small>${when}</small></span></div>`;
+const actors = dev => `${dev === 'p' ? '<div id="pfolder" class="folder"><svg width="88" height="72"><use href="#folder"/></svg></div>' : ''}<div id="${dev}card" class="card"><div class="paper"></div><svg class="air"><circle cx="13.5" cy="13.5" r="13.5" fill="#fff"/><use href="#wave" x="1.8" y="1.8" width="23.4" height="23.4"/></svg></div><div id="${dev}label" class="label"><div></div><div></div></div>`;
+const cursor = dev => `<div id="${dev}ring" class="abs0" style="width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;border:3px solid rgba(37,99,235,.85)"></div><svg id="${dev}cur" class="abs0" style="width:21px;height:31px;margin:-1.6px 0 0 -1.6px;transform-origin:2px 2px;filter:drop-shadow(0 1.5px 2px rgba(0,0,0,.3))"><use href="#arrow"/></svg>`;
+const panel = (id, peer, x, y, origin) => `<div id="${id}" class="abs panel" style="left:${x / 1.16}px;top:${y / 1.16}px;transform-origin:${origin}"><svg style="left:10px;top:10px;width:29px;height:29px"><use href="#appicon"/></svg><h3>MagicInput</h3><div class="st"><u></u><span></span></div>
+  <svg class="pw" viewBox="0 0 29 29"><circle cx="14.5" cy="14.5" r="14.5"/><path class="pause" d="M11.7 10v9M17.3 10v9" stroke-width="2.3" stroke-linecap="round" fill="none"/><path class="play" d="M11.5 9.3v10.4l8-5.2z"/></svg>
+  <div class="disp"></div><div class="d" style="left:58px;top:63px;width:58px;height:42px;background:linear-gradient(135deg,#1e3a8a,#7c3aed 55%,#f472b6)"></div><div class="d" style="left:120px;top:59px;width:68px;height:46px;background:center/cover" data-art="wall"></div><div class="hint"></div>
+  <div class="up"><span></span><i></i><b></b></div></div>`;
+
+// On the Mac
+add('ms', win('macnotes', 'mac', 'Notes', 92, 56, 300, 150, '<div class="body"><span id="mactext"></span><span class="caret" id="maccaret"></span></div>'));
+add('ms', win('finder', 'mac', 'Posters', 36, 48, 318, 182, ['colors:Colors.png', 'sketch:Sketch.png', 'poster:Poster.png'].map((f, i) => { const [a, n] = f.split(':'); return `<div class="abs" id="f${a}" style="left:${18 + i * 98}px;top:42px;width:86px;text-align:center;font-size:12px;font-weight:500"><div class="pic" data-art="${a}" style="width:72px;height:89px;margin:0 auto 7px;box-shadow:0 1px 5px rgba(0,0,0,.25)"></div>${n}</div>`; }).join('')));
+add('ms', win('report', 'mac', 'Weekly report', 40, 32, 286, 236, `<div class="abs" style="left:18px;top:42px;font-size:18px;font-weight:750;letter-spacing:-.03em">Weekly report</div><div class="ln" style="left:18px;top:74px;width:238px"></div><div class="ln" style="left:18px;top:87px;width:196px"></div>
+  <div id="inserted" class="abs pic" data-art="chart" style="left:18px;top:103px;width:153px;height:92px;box-shadow:0 0 0 1px #e3e5ea"></div><div id="rest" class="abs0"><div class="ln" style="left:18px;top:106px;width:228px"></div><div class="ln" style="left:18px;top:119px;width:242px"></div><div class="ln" style="left:18px;top:132px;width:150px"></div></div>`));
+add('ms', panel('macpanel', 'Nora’s PC', 189, 21, '214px -4px'));
+add('ms', '<canvas id="macright" class="light"></canvas><div id="held" class="abs0 pic" data-art="poster" style="width:72px;height:89px;margin:-44px 0 0 -36px;box-shadow:0 8px 20px rgba(0,0,0,.35)"></div><div id="shot" class="abs0"><div data-art="chart"></div></div>' + actors('m') + cursor('m'));
+// On the PC
+add('ps', win('pcnotes', 'pc', 'Notes', 112, 62, 322, 156, '<div class="body"><span id="pctext" style="position:relative;display:inline-block;white-space:pre"></span><span class="caret" id="pccaret"></span></div>'));
+add('ps', win('stats', 'pc', 'Visitors', 66, 26, 414, 264, `<div class="abs" style="left:0;top:27px;bottom:0;width:94px;background:#f6f7fa"></div>${[0, 1, 2, 3].map(i => `<div class="ln" style="left:16px;top:${48 + i * 22}px;width:${[58, 44, 52, 36][i]}px;${i ? '' : 'background:#9db7fb'}"></div>`).join('')}
+  ${['1,284|Visits', '312|Sign-ups', '4:06|Time'].map((v, i) => `<div class="abs" style="left:${110 + i * 98}px;top:38px;font-size:17px;font-weight:750;letter-spacing:-.03em">${v.split('|')[0]}<div style="font-size:10.5px;font-weight:500;letter-spacing:0;color:#8a90a0">${v.split('|')[1]}</div></div>`).join('')}
+  <div class="abs" data-art="chart" style="left:112px;top:84px;width:280px;height:168px;border-radius:9px;background-size:cover;box-shadow:0 0 0 1px #e6e8ee"></div>`));
+add('ps', win('dl1', 'pc', 'Downloads', 214, 70, 300, 158, row('r1a', 'poster', 'Poster.png', 'Just now') + row('r1b', 'map', 'Lake trail.pdf', 'Yesterday') + row('r1c', '.XLSX', 'Budget.xlsx', 'Monday'), '-60px 55%'));
+add('ps', win('dl2', 'pc', 'Downloads', 100, 62, 316, 201, row('r2a', 'photo', 'IMG_2048.JPG', 'Just now') + row('r2b', 'poster', 'Poster.png', 'A minute ago') + row('r2c', 'map', 'Lake trail.pdf', 'Yesterday') + row('r2d', '.XLSX', 'Budget.xlsx', 'Monday'), '47% 60%'));
+add('ps', win('invite', 'pc', 'Party plan', 150, 58, 336, 178, '<div class="body" style="padding-top:11px"><b style="font-size:18px;letter-spacing:-.03em">Friday</b><div id="invtext" style="position:relative;margin-top:5px;min-height:24px;white-space:pre"></div></div>'));
+add('ps', `<div id="menu" class="abs"><s></s><div>Open</div><div><svg><use href="#wave"/></svg>Send with AirDrop</div><div>Copy</div><div>Rename</div><div>Delete</div></div>`);
+add('ps', `<div id="airwin" class="abs"><svg style="position:absolute;left:12px;top:17px;width:34px;height:34px"><use href="#nobody"/></svg><h2>AirDrop</h2><div class="as">As Nora</div><div class="abs pic" data-art="map" style="right:14px;top:16px;width:29px;height:36px;border-radius:3px;box-shadow:0 .5px 2px rgba(0,0,0,.4)"></div>
+  <hr style="left:16px;right:16px;top:63px"><div class="one" id="o1" style="left:14px"><svg viewBox="0 0 34 34"><use href="#imac"/></svg>Nora’s<br>MacBook</div><div class="one" id="o2" style="left:104px"><svg viewBox="0 0 34 34"><use href="#iphone"/><circle id="ospin" cx="17" cy="17" r="19.4" fill="none" stroke="#2f70e6" stroke-width="1.6" stroke-linecap="round"/></svg>Nora’s<br>iPhone<em id="ostate"></em></div>
+  <svg id="radar" class="abs" viewBox="0 0 40 40" style="left:127px;top:83px;width:40px;height:40px"><circle id="radar1" cx="20" cy="20" fill="none" stroke="#2f70e6" stroke-width="1.6"/></svg><hr style="left:0;right:0;top:206px"><div class="close" id="oclose">Cancel</div></div>`);
+add('ps', panel('pcpanel', 'Nora’s MacBook', 253, 76, '200px 210px'));
+add('ps', '<canvas id="pcleft" class="light"></canvas><canvas id="pctop" class="light"></canvas><svg id="dim" class="abs" viewBox="0 0 546 334"><path id="dimpath"/></svg><div id="marquee" class="abs0"></div><div id="flashbox" class="abs0"></div>' + actors('p') + cursor('p') + '<svg id="cross" class="abs0" viewBox="0 0 26 26" style="width:26px;height:26px;margin:-13px 0 0 -13px"><path d="M13 1v24M1 13h24" stroke="#111" stroke-width="3.4"/><path d="M13 2v22M2 13h22" stroke="#fff" stroke-width="1.5"/></svg>');
+// On the iPhone
+const shareIcon = '<path d="M7 9H5.6A1.6 1.6 0 0 0 4 10.6v8.8A1.6 1.6 0 0 0 5.6 21h12.8a1.6 1.6 0 0 0 1.6-1.6v-8.8A1.6 1.6 0 0 0 18.4 9H17M12 15V2.6M8.2 6.2L12 2.4l3.8 3.8" fill="none" stroke="#0a7aff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>';
+add('hs', `<div class="abs" style="left:17px;top:48px;width:160px;display:grid;grid-template-columns:repeat(4,31px);gap:17px 12px">${Array.from({ length: 16 }, (_, i) => `<u style="height:31px;border-radius:8.5px;background:rgba(255,255,255,${[.78, .5, .62, .42][(i * 7 + (i >> 2)) % 4]})"></u>`).join('')}</div><div class="abs" style="left:9px;right:9px;bottom:17px;height:49px;border-radius:19px;background:rgba(255,255,255,.28)">${[0, 1, 2, 3].map(i => `<u class="abs" style="left:${9 + i * 43}px;top:9px;width:31px;height:31px;border-radius:8.5px;background:rgba(255,255,255,.8)"></u>`).join('')}</div>`);
+add('hs', `<div id="photos" class="ph"><div class="abs" style="left:0;right:0;top:36px;text-align:center;font-size:13px;font-weight:650">Lake Mirra<div style="font-size:10px;font-weight:500;color:rgba(13,13,15,.5)">Today 9:38</div></div><div class="abs" data-art="photo" style="left:0;top:76px;width:194px;height:250px;background-size:cover;background-position:center"></div>
+  <svg class="abs" viewBox="0 0 24 24" style="left:16px;bottom:28px;width:26px;height:26px">${shareIcon}</svg><svg class="abs" viewBox="0 0 24 24" style="left:84px;bottom:28px;width:26px;height:26px"><path d="M12 20S4 15 4 9.4A4.2 4.2 0 0 1 12 7.6 4.2 4.2 0 0 1 20 9.4C20 15 12 20 12 20z" fill="none" stroke="#0a7aff" stroke-width="1.9" stroke-linejoin="round"/></svg><svg class="abs" viewBox="0 0 24 24" style="right:16px;bottom:28px;width:26px;height:26px"><path d="M5 7h14M9 7V4.600h6V7M7 7l.8 13h8.400L17 7" fill="none" stroke="#0a7aff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  <div id="shade" class="abs" style="inset:0;background:#000"></div>
+  <div id="sheet" class="sheet"><div id="apps" class="abs" style="inset:0"><div class="abs pic" data-art="photo" style="left:15px;top:14px;width:36px;height:42px"></div><div class="abs" style="left:61px;top:17px;font-size:13.5px;font-weight:650">1 photo<div style="font-size:11px;font-weight:500;color:rgba(13,13,15,.5)">IMG_2048</div></div><div class="abs" style="left:15px;right:15px;top:69px;height:1px;background:#dcdde3"></div>
+    ${[['AirDrop', '<svg><use href="#wave"/></svg>'], ['Chat', '<u style="background:linear-gradient(#6ee787,#22b455)"></u>'], ['Mail', '<u style="background:linear-gradient(#6fc3ff,#2b7bf0)"></u>'], ['Notes', '<u style="background:linear-gradient(#ffe27a,#ffc53d)"></u>']].map(([n, i], k) => `<div class="app" style="left:${10 + k * 45}px;top:84px">${i}${n}</div>`).join('')}
+    ${['Copy photo', 'Add to album'].map((n, i) => `<div class="abs" style="left:12px;right:12px;top:${154 + i * 38}px;height:33px;border-radius:10px;background:#fff;padding-left:12px;font-size:12.5px;font-weight:500;line-height:33px">${n}</div>`).join('')}</div>
+   <div id="people" class="abs" style="inset:0"><h4>AirDrop</h4><span class="done">Done</span><h5 style="top:47px">Other Devices</h5>
+    <div class="who" style="left:10px;top:72px"><svg viewBox="0 0 34 34"><use href="#imac"/></svg>Nora’s<br>MacBook</div><div class="who" style="left:100px;top:72px" id="thepc"><svg viewBox="0 0 34 34"><use href="#ipc"/><circle id="pcprog" cx="17" cy="17" r="18.4" fill="none" stroke="#0a7aff" stroke-width="1.9" stroke-linecap="round" transform="rotate(-90 17 17)"/></svg>Nora’s<br>PC<em id="pcstate"></em></div></div></div></div>
+  <div id="doc" class="ph" style="transform-origin:50% 20%"><div class="abs" style="left:0;right:0;top:36px;text-align:center;font-size:13px;font-weight:650">Lake trail</div><span class="abs" style="right:14px;top:36px;font-size:13px;font-weight:600;color:#0a7aff">Done</span><div class="abs" data-art="map" style="left:10px;top:78px;width:174px;height:215px;border-radius:4px;background-size:cover;box-shadow:0 2px 14px rgba(0,0,0,.2)"></div></div>
+  <div id="chat" class="ph"><div class="abs" style="left:0;right:0;top:32px;height:50px;background:#f6f6f9;text-align:center;font-size:12px;font-weight:600;border-bottom:1px solid #e4e5ea"><svg style="display:block;width:26px;height:26px;margin:2px auto 1px"><use href="#nobody"/></svg>Sam</div>
+   <div class="bub" style="right:10px;top:98px;background:#2b7bf0;color:#fff">Where’s the party?</div><div id="bub" class="bub" style="left:10px;top:150px;width:150px;background:#e9e9ee;transform-origin:30% 50%"><span id="bubsel"></span><span style="position:relative">Boat house, pier 4.<br>Starts at 8 pm.</span></div>
+   <div id="copy" class="abs" style="left:14px;top:211px;width:112px;height:36px;border-radius:11px;background:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.14),0 8px 24px rgba(0,0,0,.24);font-size:13.5px;font-weight:550;line-height:36px;padding-left:14px;transform-origin:20% 0">Copy<svg viewBox="0 0 20 20" style="position:absolute;right:12px;top:9px;width:18px;height:18px"><g fill="none" stroke="#0d0d0f" stroke-width="1.6"><rect x="3" y="3" width="10" height="11" rx="2.2"/><path d="M7 17h8a2 2 0 0 0 2-2V7"/></g></svg></div>
+   <div class="abs" style="left:12px;right:12px;bottom:22px;height:29px;border-radius:15px;border:1px solid #d6d7dd"></div></div>
+  <div id="hcard" class="card" style="z-index:9"><div class="paper"></div><svg class="air"></svg></div><div id="touch" class="touch"></div>`);
+add('over', `<div id="wcard" class="card"><div class="paper"></div><svg class="air"><circle cx="13.5" cy="13.5" r="13.5" fill="#fff"/><use href="#wave" x="1.8" y="1.8" width="23.4" height="23.4"/></svg></div>`);
+['keysC:⌘ C', 'keysV:⌘ V', 'keysS:⌘ ⇧ 4', 'keysP:⌘ V'].forEach(k => { const [id, v] = k.split(':'); add('over', `<div id="${id}" class="keys">${v.split(' ').map(c => `<div class="key">${c}</div>`).join('')}</div>`); });
+// The Mac's keyboard
+[['qwertyuiop', 8, 30.5], ['asdfghjkl', 20, 30.5], ['zxcvbnm', 38, 30.5]].forEach(([r, x, w], n) => [...r].forEach((c, i) => add('board', `<i data-k="${c}" style="left:${x + 9 + i * 35.5}px;top:${8 + n * 24}px;width:${w}px">${c.toUpperCase()}<u>${c.toUpperCase()}</u></i>`)));
+add('board', '<i style="left:300px;top:56px;width:71px">shift<u data-shift>shift</u></i><i style="left:17px;top:80px;width:62px">⌘</i><i data-k=" " style="left:84px;top:80px;width:214px"><u></u></i><i style="left:303px;top:80px;width:68px">⌘</i><i data-k="." style="left:373px;top:80px;width:0;display:none"><u></u></i>');
+paint(document);
+
+// ---- The light (src/ui/flight.html): one WebGL canvas draws for every screen edge
+const LIGHTS = { // the strip of screen it covers, and how big a point of the real effect is here
+  macright: { way: [1, 0], x: MAC.w - 216, y: 0, w: 216, h: MAC.h, k: .47 },
+  pcleft: { way: [-1, 0], x: 0, y: 0, w: 222, h: PC.h, k: .48 },
+  pctop: { way: [0, -1], x: 0, y: 0, w: PC.w, h: 226, k: .49 },
+};
+const SHARP = 2.2, glc = document.createElement('canvas');
+const gl = glc.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: true });
+if (!gl) throw new Error('This needs WebGL for the light');
+const uni = (() => {
+  const make = (kind, src) => { const s = gl.createShader(kind); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+  const program = gl.createProgram();
+  gl.attachShader(program, make(gl.VERTEX_SHADER, 'attribute vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }'));
+  gl.attachShader(program, make(gl.FRAGMENT_SHADER, $('glsl').textContent));
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error('The light did not link');
+  gl.useProgram(program);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.bindAttribLocation(program, 0, 'p'); gl.vertexAttribPointer(gl.getAttribLocation(program, 'p'), 2, gl.FLOAT, false, 0, 0);
+  const u = {}; for (const n of ['size', 'way', 'scale', 'time', 'power', 'middle', 'flash', 'rainbow', 'progress', 'lost']) u[n] = gl.getUniformLocation(program, n);
+  return u;
+})();
+for (const [id, l] of Object.entries(LIGHTS)) { const c = $(id); c.width = Math.round(l.w * SHARP); c.height = Math.round(l.h * SHARP); c.style.cssText += `;left:${l.x}px;top:${l.y}px;width:${l.w}px;height:${l.h}px`; }
+function shine(id, time, v) {
+  const l = LIGHTS[id], c = $(id), dark = !v || (v.power < .004 && (v.flash || 0) < .01);
+  if (hide(c, dark)) return;
+  if (glc.width !== c.width || glc.height !== c.height) { glc.width = c.width; glc.height = c.height; }
+  gl.viewport(0, 0, c.width, c.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform2f(uni.size, l.w / l.k, l.h / l.k); gl.uniform2f(uni.way, ...l.way); gl.uniform1f(uni.scale, SHARP * l.k); gl.uniform1f(uni.time, time);
+  gl.uniform1f(uni.middle, v.middle / l.k);
+  for (const n of ['power', 'flash', 'rainbow', 'progress', 'lost']) gl.uniform1f(uni[n], v[n] || 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height); g.drawImage(glc, 0, 0);
+}
+const after = (l, T, v) => l < T ? 0 : v * Math.exp(-3.2 * (l - T));
+const bow = (l, T) => l < T ? 0 : clamp(.01 + .85 * (l - T)) % 1;
+
+// Files on their way, with the moves of flight.html. `u` is the size of a point.
+const B = { depart1: bezier(.3, 0, .3, 1), depart2: bezier(.7, 0, .9, .5), come1: bezier(.12, .75, .3, 1), come2: bezier(.2, .8, .3, 1), come3: bezier(.4, 0, .3, 1), fold: bezier(.2, .9, .3, 1.25), hop: bezier(.3, 0, .6, 1), fall: bezier(.6, 0, .9, .5), slide: bezier(.16, 1, .3, 1) };
+function tag(dev, x, y, o, lines, u, room) {
+  const e = $(dev + 'label'); if (hide(e, o <= .002)) return;
+  text(e.children[0], lines[0]); text(e.children[1], lines[1]);
+  const w = e.offsetWidth, h = e.offsetHeight, s = u;
+  e.style.transformOrigin = '50% 50%';
+  put(e, { x: clamp(x, w * s / 2 + 5, room.w - w * s / 2 - 5) - w / 2, y: y - h / 2, s, o });
+}
+const dress = (id, art, air) => { const e = $(id); if (e._art !== art) { e._art = art; e.children[0].style.backgroundImage = url(art); } e.children[1].style.display = air ? '' : 'none'; };
+// Something comes out of an edge at T and drops into Downloads, which opens LAND later.
+const LAND = 2.62;
+function receive(l, t, T, { dev, light, room, side, name, from, art, air, u }) {
+  const up = side === 'top', mid = (up ? room.w : room.h) * .46, at = (off, down = 0) => up ? { x: mid + down * u, y: off * u } : { x: off * u, y: mid + down * u };
+  const C = T + .42, F = T + 1.72, D = F + .34, E = D + .46;   // comes out, folder, drops, in
+  const live = l >= T && l < E + 1.6;
+  shine(light, t, live && { middle: mid, power: chase(l, 0, [[T, .95, 8], [E + .25, 0, 5]]), flash: after(l, C, .9) + after(l, E, .3), rainbow: bow(l, C), progress: chase(l, 0, [[C, .35, 3], [C + .7, 1, 9]]) * (1 - prog(l, E, E + .4)) });
+  if (!live) { put(dev + 'card', { o: 0 }); put(dev + 'folder', { o: 0 }); tag(dev, 0, 0, 0); return; }
+  dress(dev + 'card', art, air);
+  const rest = up ? at(128) : at(152, -26), turn = up ? 8 : -14, spot = up ? at(232) : at(152, 50);
+  let c = { o: 0 };
+  if (l >= C && l < D) c = keyed((l - C) / .98, [
+    [0, { ...at(0), s: .08 * u, r: turn * 1.6, o: 0 }, B.come1], [.25, { ...(up ? at(52) : at(60, -12)), s: .75 * u, r: turn * .4, o: 1 }, B.come2],
+    [.68, { ...(up ? at(146) : at(168, -34)), s: 1.14 * u, r: -turn * .6, o: 1 }, B.come3], [1, { ...rest, s: u, r: 0, o: 1 }]]);
+  else if (l >= D && l < E) c = keyed((l - D) / .46, [[0, { ...rest, s: u }, B.hop], [.35, { ...(up ? at(112) : at(152, -44)), s: 1.05 * u }, B.fall], [1, { ...(up ? at(228) : at(152, 44)), s: .22 * u }]]);
+  put(dev + 'card', c);
+  const k = B.fold(clamp((l - F) / .3)), q = clamp((l - E) / .34), squash = l < E ? 0 : Math.sin(q * Math.PI * 2) * .09 * (1 - q);
+  put(dev + 'folder', l >= F ? { x: spot.x, y: spot.y + 44 * u * (1 - k), s: lerp(.6, 1, k) * u, sx: 1 - squash * .5, sy: 1 + squash, o: clamp(k) * (1 - (up ? prog(l, E + .2, E + .38) : prog(l, E + .42, E + .72))) } : { o: 0 });
+  const saved = l >= F + .1, words = saved ? (up ? at(306) : at(152, 138)) : up ? at(216) : at(152, 56);
+  tag(dev, words.x, words.y, saved ? fade(l, F + .1, up ? E + .36 : E + .7, .2) : fade(l, C + .2, F + .08, .2, .14), saved ? ['Saved', 'in Downloads'] : [name, 'from ' + from], u * 1.04, room);
+}
+
+// ---- The story. Times are from the start of each scene.
+const SCENES = [], MOVES = [], CAMERA = [], CLICKS = [];
+let clock = 0;
+const scene = (name, dur, caption, make) => { const a = clock; clock += dur; const s = { name, a, b: clock, caption };
+  const where = (dev, x, y) => dev === 'm' ? [x, MAC.y + y] : [MAC.w + x, PC.y + y];
+  s.draw = make({ dur, move: (a0, a1, dev, x, y, bend = 0) => MOVES.push([a + a0, a + a1, ...where(dev, x, y), bend]), cam: (a0, a1, x, y, z) => CAMERA.push([a + a0, a + a1, x, y, z]), click: l => CLICKS.push(a + l) }); SCENES.push(s); return s; };
+// Where the pointer is: x runs on from the Mac's screen into the PC's, y is the height in the room.
+function pointer(t) {
+  let x = 190, y = 391;
+  for (const [a, b, X, Y, bend] of MOVES) { if (t < a) break; const k = glide((t - a) / (b - a)), lift = Math.sin(k * Math.PI) * bend; x = lerp(x, X, k); y = lerp(y, Y, k) + lift; }
+  return [x, y];
+}
+function camera(t) {
+  let c = [636, 366, 1];
+  for (const [a, b, x, y, z] of CAMERA) { if (t < a) break; const k = glide((t - a) / (b - a)); c = [lerp(c[0], x, k), lerp(c[1], y, k), c[2] * Math.pow(z / c[2], k)]; }
+  return c;
+}
+// A window opens and closes.
+const shown = (id, l, a, b, { dy = 9, s = .9 } = {}) => { const k = spring(l - a), q = prog(l, b, b + .2, smooth); put(id, { y: dy * (1 - k), s: lerp(s, 1, k) * (1 - .05 * q), o: clamp((l - a) / .14) * (1 - q) }); };
+// Key caps: they pop up, go down together and leave.
+const pressed = (id, l, T) => { const e = $(id), k = spring(l - T + .42), q = prog(l, T + .62, T + .86, smooth), o = clamp((l - T + .42) / .14) * (1 - q); put(id, { x: 4.5 - 32.5 * e.children.length, y: 26 * (1 - k) + 8 * q, o });
+  if (o > 0) [...e.children].forEach((c, i) => { const d = fade(l, T - .1 + i * .035, T + .36, .07, .12); c.style.transform = `translateY(${4 * d}px) scale(${1 - .05 * d})`; c.style.boxShadow = `0 ${7 - 5 * d}px ${16 - 9 * d}px rgba(30,20,80,${.32 - .1 * d}), inset 0 1px 0 rgba(255,255,255,.2), 0 0 ${22 * d}px rgba(79,125,255,${.75 * d})`; }); };
+const tap = (l, list) => { const c = list.find(([T]) => l >= T - .42 && l < T + .34); if (!c) return put('touch', { o: 0 });
+  const [T, x, y] = c, k = out((l - T + .42) / .38), p = fade(l, T - .06, T + .16, .07, .14); put('touch', { x: x + 16 * (1 - k), y: y + 26 * (1 - k), s: lerp(1.25, 1, k) - .2 * p, o: k * (1 - prog(l, T + .12, T + .34, smooth)) }); };
+const ring = (e, r, k) => { const c = 2 * Math.PI * r; e.style.strokeDasharray = `${c * k} ${c}`; e.style.opacity = k > 0 ? 1 : 0; };
+
+// The first card
+scene('title', 2.25, [], ({ cam }) => { cam(-1, -.5, 636, 366, 1.0); return () => {}; });
 
 const TYPED = 'Hello from my Mac keyboard.';
-const captions = [[1.8, 5.0, 'Push the pointer past the edge.'], [5.0, 8.6, 'Keep typing, now on the PC.'],
-  [8.6, 12.4, 'Copy on one, paste on the other.'], [12.4, 18.6, 'AirDrop from your iPhone, straight to your PC.']];
-const END = 22;
+const TYPE = [2.62, 4.55];
+scene('type', 5.45, [['Push the pointer past the edge.', .1], [' Keep typing.', 2.35]], ({ cam, move, click }) => {
+  cam(-.4, 1.0, 640, 378, 1.03); cam(1.2, 2.5, 650, 392, 1.06);
+  move(.75, 2.1, 'p', 196, 118, -26); click(2.25); move(2.5, 3.1, 'p', 300, 178, 6);
+  return l => {
+    shown('pcnotes', l, -.1, 99);
+    const n = clamp((l - TYPE[0]) / (TYPE[1] - TYPE[0])) * TYPED.length;
+    put('board', { y: 60 * (1 - spring(l - 1.55)) + 70 * prog(l, 5.1, 5.5), o: clamp((l - 1.55) / .2) * (1 - prog(l, 5.1, 5.4)) });
+    if (l > 1.5 && l < 5.5) $('board').querySelectorAll('i').forEach(i => { const u = i.querySelector('u'); if (!u) return; let g = 0;
+      [...TYPED].forEach((c, k) => { if (u.dataset.shift !== undefined ? /[A-Z]/.test(c) : c.toLowerCase() === i.dataset.k) { const d = n - k; if (d >= 0 && n < TYPED.length + 4) g = Math.max(g, d < 1 ? 1 : 1 - (d - 1) / 2.2); } }); u.style.opacity = l < TYPE[0] ? 0 : clamp(l > TYPE[1] ? g - (l - TYPE[1]) * 6 : g); });
+  };
+});
+
+scene('copy', 4.75, [['Copy on one computer.', 0], [' Paste on the other.', 1.55]], ({ cam, move, click }) => {
+  cam(-.1, 1.1, 690, 386, 1.1); cam(1.6, 2.7, 520, 392, 1.12);
+  move(-.25, .25, 'p', 127, 109, 4); move(.35, 1.0, 'p', 369, 110); move(1.5, 2.6, 'm', 236, 112, -22); click(2.7); move(2.95, 3.5, 'm', 330, 160, 5);
+  return l => {
+    shown('macnotes', l, 1.5, 4.55);
+    pressed('keysC', l, 1.25); pressed('keysV', l, 3.1);
+    const k = spring(l - 3.16);
+    text('mactext', l > 3.16 ? TYPED : '');
+    const e = $('mactext'); e.style.background = l > 3.16 ? `rgba(147,197,253,${.7 * (1 - prog(l, 3.5, 4.2, smooth))})` : ''; e.style.display = 'inline-block'; e.style.transform = `scale(${l > 3.16 ? lerp(.985, 1, k) : 1})`; e.style.transformOrigin = '0 50%';
+    $('maccaret').style.opacity = l > 2.7 && (l < 3.3 || Math.floor((l - 3.3) * 2.1) % 2 === 0) ? 1 : 0;
+  };
+});
+
+const DROP = 2.62, GRAB = .72;
+scene('drag', 7.35, [['Drag a file over the edge.', 0], [' It lands in Downloads.', 3.5]], ({ cam, move, click }) => {
+  cam(.1, 1.5, 560, 366, 1.2); cam(1.5, 2.7, 640, 352, 1.33); cam(3.1, 4.3, 782, 352, 1.33);
+  move(0, .6, 'm', 291, 140, 8); move(.85, 2.2, 'm', 452, 152, -16); move(2.2, 2.55, 'm', 464, 150); move(3.0, 3.8, 'm', 420, 196, 6);
+  return (l, t) => {
+    shown('finder', l, -.15, 7.1);
+    // The closer it gets, the more light comes through.
+    const [x, y] = pointer(t), X = x, Y = y - MAC.y, held = l >= GRAB && l < DROP, near = clamp(1 - (MAC.w - X - 14) / 168), go = DROP + .72;
+    $('fposter').style.opacity = l > GRAB ? lerp(1, .38, clamp((l - GRAB) / .15)) + .62 * prog(l, go, go + .4) : 1;
+    const pick = spring(l - GRAB);
+    put('held', held ? { x: X - 2, y: Y + 2, s: lerp(1, .78, pick), r: 7 * pick * Math.sin(clamp((l - GRAB) / 1.9) * Math.PI), o: .96 } : { o: 0 });
+    const mid = clamp(Y, 110, 190);
+    const offered = l > GRAB + .2 && near > 0 ? .10 + .72 * smooth(near) : 0;
+    shine('macright', t, l > GRAB && l < go + 2.2 && { middle: mid, power: l < DROP ? offered * clamp((l - GRAB - .2) / .2) : chase(l, .10 + .72 * smooth(near), [[DROP, 1, 8], [go + .65, 0, 6]]), flash: after(l, go, 1) + fade(l, DROP - .5, DROP + .1, .25) * .12, rainbow: bow(l, go) });
+    const u = .86, at = (off, down = 0) => ({ x: MAC.w - off * u, y: mid + down * u });
+    dress('mcard', 'poster', false);
+    put('mcard', l >= DROP && l < go ? keyed((l - DROP) / .72, [[0, { x: X - 2, y: Y + 2, s: .9 * u, r: 0, o: 1 }, B.depart1], [.45, { ...at(96, -20), s: 1.1 * u, r: -12, o: 1 }, B.depart2], [.84, { ...at(34, -4), s: .7 * u, r: 7, sx: 1.3, sy: .77, o: 1 }], [1, { ...at(0), s: .1 * u, r: 12, o: 0 }]]) : { o: 0 });
+    const off = l < DROP, on = l < go;
+    tag('m', MAC.w - 84, mid + 104 * u, off ? fade(l, 1.95, DROP + .05, .2, .1) : on ? fade(l, DROP + .05, go + .05, .15, .1) : fade(l, go + .05, go + 1.0, .15, .25), off ? ['Drop to send', 'to Nora’s PC'] : on ? ['Poster.png', 'to Nora’s PC'] : ['On its way', 'to Nora’s PC'], u * 1.04, MAC);
+    const T = go - .1;
+    receive(l, t, T, { dev: 'p', light: 'pcleft', room: PC, side: 'left', name: 'Poster.png', from: 'Nora’s MacBook', art: 'poster', u: .86 });
+    shown('dl1', l, T + LAND - .02, 7.15, { s: .5, dy: 0 });
+  };
+});
+
+const SNAP = [1.62, 2.5];
+scene('shot', 7.25, [['Screenshot the PC from your Mac’s keyboard.', 0]], ({ cam, move, click }) => {
+  cam(-.1, 1.2, 690, 386, 1.1); cam(2.75, 3.95, 470, 372, 1.26);
+  move(-.1, 1.0, 'p', 168, 102, -18); move(1.05, 1.5, 'p', 168, 102); move(SNAP[0], SNAP[1], 'p', 468, 288); move(2.75, 4.1, 'm', 408, 250, -20); move(4.4, 5.45, 'm', 165, 176, -26); move(5.8, 6.5, 'm', 262, 214, 8);
+  return (l, t) => {
+    shown('stats', l, -.1, 7.1); shown('report', l, .1, 7.0);
+    pressed('keysS', l, 1.12);
+    const [px, py] = pointer(t), x = px - MAC.w, y = py - PC.y, x0 = 168, y0 = 102, dim = fade(l, 1.2, SNAP[1] + .1, .2, .12), sel = l >= SNAP[0];
+    const w = sel ? Math.max(0, Math.min(x, 468) - x0) : 0, h = sel ? Math.max(0, Math.min(y, 288) - y0) : 0;
+    put('dim', { o: dim }); if (dim > 0) $('dimpath').setAttribute('d', `M0 0H546V334H0Z` + (w > 1 ? `M${x0} ${y0}h${w}v${h}h${-w}Z` : ''));
+    const m = $('marquee'); m.style.width = w + 'px'; m.style.height = h + 'px'; put(m, { x: x0, y: y0, o: w > 2 ? dim : 0 });
+    const f = $('flashbox'); f.style.width = '300px'; f.style.height = '186px'; put(f, { x: x0, y: y0, o: l < SNAP[1] + .04 ? 0 : .95 * Math.exp(-(l - SNAP[1] - .04) * 6.5) });
+    put('cross', { x, y, o: fade(l, 1.25, SNAP[1] + .12, .1) });
+    // The corner of the Mac's screen
+    const In = 2.95, lift = 4.3, put2 = 5.5, k = B.slide(clamp((l - In) / .52)), [mx, my] = [px, py - MAC.y], g = spring(l - lift);
+    if (l < lift) put('shot', { x: MAC.w - 148 + 220 * (1 - k), y: MAC.h - 97, o: l < In ? 0 : 1 });
+    else put('shot', { x: MAC.w - 148 + (mx - 408), y: MAC.h - 97 + (my - 250), s: lerp(1, .92, g), r: 4 * Math.sin(clamp((l - lift) / 1.2) * Math.PI), o: l < put2 ? 1 : 0 });
+    const p = spring(l - put2);
+    put('inserted', { s: l < put2 ? 0 : lerp(.82, 1, p), o: clamp((l - put2) / .08) });
+    put('rest', { y: 101 * prog(l, 5.05, 5.5) });
+  };
+});
+
+const SENT = 2.42;
+scene('airdrop', 7.45, [['AirDrop from your iPhone, right to your PC.', 0]], ({ cam, move }) => {
+  cam(-.2, 1.0, 500, 352, 1.25); cam(2.62, 3.9, 800, 352, 1.27);
+  move(.2, .9, 'm', 404, 244, 6);
+  return (l, t) => {
+    put('photos', { o: l < 7.1 && l > -.6 ? 1 : 0 });
+    const up = spring(l - 1.0), s = $('sheet'); put('shade', { o: .26 * clamp((l - 1.0) / .3) * (1 - prog(l, 3.4, 3.8)) });
+    put(s, { y: 270 * (1 - Math.min(1.0, out((l - .98) / .5))) + 270 * prog(l, 3.45, 3.95), o: l > .98 && l < 3.95 ? 1 : 0 });
+    const turn = prog(l, 1.72, 2.0, smooth); put('apps', { x: -26 * turn, o: 1 - turn }); put('people', { x: 30 * (1 - turn), o: turn });
+    tap(l, [[.86, 29, 367], [1.62, 32, 250], [SENT, 142, 245]]);
+    ring($('pcprog'), 18.4, l < SENT + .05 ? 0 : prog(l, SENT + .05, SENT + .85, smooth));
+    text('pcstate', l < SENT + .05 ? '' : l < SENT + .9 ? 'Sending…' : 'Sent');
+    // Off the iPhone, over the top, into the light on the PC.
+    const F = SENT + .3, H = F + 1.0, k = (l - F) / (H - F);
+    dress('wcard', 'photo', true);
+    const gx = PC.x + PC.w * .46, go = glide(k);
+    put('wcard', k > 0 && k < 1 ? { x: lerp(165, gx, go), y: lerp(330, PC.y, go) - 64 * Math.sin(go * Math.PI) * (1 - .5 * go), s: keyed(k, [[0, { s: .2 }, out], [.3, { s: .95 }], [.72, { s: .9 }, B.fall], [1, { s: .1 }]]).s, r: lerp(-8, 10, go), o: clamp(k / .1) * clamp((1 - k) / .06) } : { o: 0 });
+    const T = H - .44;
+    receive(l, t, T, { dev: 'p', light: 'pctop', room: PC, side: 'top', name: 'IMG_2048.JPG', from: 'Nora’s iPhone', art: 'photo', air: true, u: .8 });
+  };
+});
+
+const MENU = 1.0, PICK = 1.78, CHOOSE = 3.2;
+const AIRWIN = { x: 129, y: 20, s: .8 };
+scene('airdrop-pc', 7.1, [['AirDrop from your PC, too.', 0], [' Just right-click.', .75]], ({ cam, move, click }) => {
+  cam(-.1, .9, 850, 352, 1.3); cam(3.45, 4.75, 500, 352, 1.25);
+  move(-.15, .85, 'p', 190, 196, -14); click(MENU); move(1.15, 1.65, 'p', 262, 242, 4); click(PICK);
+  const c = { x: AIRWIN.x + 147 * AIRWIN.s, y: AIRWIN.y + 103 * AIRWIN.s }; move(2.35, 3.05, 'p', c.x + 2, c.y + 2, 10); click(CHOOSE); move(3.5, 4.2, 'p', 330, 150, 8);
+  return (l, t) => {
+    const mk = spring((l - MENU) * 1.3); put('menu', { x: 194, y: 200, s: lerp(.9, 1, mk), o: clamp((l - MENU) / .08) * (1 - prog(l, PICK + .1, PICK + .26, smooth)) });
+    $('menu').style.top = '-2px';
+    $('menu').children[0].style.opacity = fade(l, 1.42, PICK + .3, .08);
+    const w = spring(l - 1.98), leave = prog(l, 6.7, 6.9, smooth); put('airwin', { x: AIRWIN.x, y: AIRWIN.y + 10 * (1 - w), s: AIRWIN.s * lerp(.93, 1, w), o: clamp((l - 1.98) / .14) * (1 - leave) });
+    const i = spring(l - 2.5); put('o2', { s: lerp(.6, 1, i), o: clamp((l - 2.5) / .12) }); $('o2').style.transformOrigin = '50% 30px';
+    const r = ((l - 2.0) / .8 % 1 + 1) % 1; put('radar', { o: 1 - clamp((l - 2.42) / .1) }); $('radar1').setAttribute('r', 5 + 12 * r); $('radar1').style.opacity = 1 - r;
+    const landed = CHOOSE + 1.55, busy = l > CHOOSE + .05 && l < landed; text('ostate', busy ? 'Waiting…' : l >= landed ? 'Sent' : ''); text('oclose', l >= landed ? 'Done' : 'Cancel');
+    ring($('ospin'), 19.4, busy ? .26 : 0); $('ospin').setAttribute('transform', `rotate(${(l * 400) % 360} 17 17)`);
+    // Over the top again, into the iPhone.
+    const F = CHOOSE + .32, H = F + 1.05, k = (l - F) / (H - F), go = glide(k), sx = PC.x + c.x, sy = PC.y + c.y, gx = PHONE.x + PHONE.w / 2 * PHONE.k;
+    dress('wcard', 'map', true);
+    if (l > 0) put('wcard', k > 0 && k < 1 ? { x: lerp(sx, gx, go), y: lerp(sy, PHONE.y, go) - 52 * Math.sin(go * Math.PI), s: keyed(k, [[0, { s: .15 }, out], [.3, { s: .95 }], [.72, { s: .9 }, B.fall], [1, { s: .1 }]]).s, r: lerp(8, -10, go), o: clamp(k / .1) * clamp((1 - k) / .06) } : { o: 0 });
+    const T = H - .4, O = T + 1.62;
+    // It arrives and opens. (No light here: that's MagicInput's, on the computers.)
+    dress('hcard', 'map', false); put('hcard', l >= T + .42 && l < O + .3 ? { ...keyed((l - T - .42) / .98, [[0, { x: 97, y: 0, s: .08, r: 12, o: 0 }, B.come1], [.25, { x: 97, y: 52, s: .6, r: 4, o: 1 }, B.come2], [.68, { x: 97, y: 150, s: 1.06, r: -5, o: 1 }, B.come3], [1, { x: 97, y: 138, s: .95, r: 0, o: 1 }]]), o: clamp((l - T - .42) / .2) * (1 - prog(l, O + .1, O + .3, smooth)) } : { o: 0 });
+    const d = prog(l, O, O + .42, out); put('doc', { s: lerp(.42, 1, d), y: 30 * (1 - d), o: clamp((l - O) / .16) * (l < 7.6 ? 1 : 0) }); $('doc').style.borderRadius = lerp(24, 0, d) + 'px';
+  };
+});
+
+const TAP = 1.0, PASTE = 2.55, COPIED = 'Boat house, pier 4.\nStarts at 8 pm.';
+scene('iphone-copy', 5.1, [['Copy on your iPhone.', 0], [' Paste on the PC.', 1.3]], ({ cam, move, click }) => {
+  cam(-.1, .6, 500, 352, 1.25); cam(1.15, 2.3, 640, 368, 1.04);
+  move(1.1, 1.9, 'p', 250, 132, 8); click(2.05); move(2.9, 3.5, 'p', 356, 180, 5);
+  return l => {
+    put('chat', { x: 194 * (1 - prog(l, -.15, .3, out)), o: l > -.15 && l < 5.4 ? 1 : 0 });
+    const k = spring(l - .42); put('copy', { s: lerp(.7, 1, k), o: clamp((l - .42) / .1) * (1 - prog(l, TAP + .12, TAP + .28, smooth)) });
+    put('bub', { s: 1 + .045 * fade(l, .34, TAP + .3, .2) });
+    $('bubsel').style.cssText = `position:absolute;inset:0;border-radius:16px;background:rgba(43,123,240,${.2 * fade(l, .34, TAP + .9, .2, .4)})`;
+    if (l > -.2) tap(l, [[TAP, 60, 229]]);
+    shown('invite', l, .1, 4.9); pressed('keysP', l, PASTE);
+    const on = l > PASTE + .06, e = $('invtext'), blink = l > 2.05 && (l < PASTE + .2 || Math.floor((l - PASTE) * 2.1) % 2 === 0);
+    html(e, (on ? `<span>${COPIED}</span>` : '') + `<span class="caret" style="opacity:${blink ? 1 : 0}"></span>`);
+    if (on) e.firstChild.style.background = `rgba(147,197,253,${.65 * (1 - prog(l, PASTE + .5, PASTE + 1.2, smooth))})`;
+  };
+});
+
+const PAUSE = 1.05, PLAY = 2.15, UPDATE = 3.05;
+scene('both', 5.6, [['Pause or update both, from either one.', 0]], ({ cam, move, click }) => {
+  cam(-.2, 1.0, 640, 372, 1.07);
+  move(0, .9, 'm', 444, 50, -24); click(PAUSE); click(PLAY); move(2.3, 2.9, 'm', 409, 213, 8); click(UPDATE); move(3.5, 4.1, 'm', 330, 268, 6);
+  return l => {
+    for (const [id, T, peer] of [['macpanel', .15, 'Nora’s PC'], ['pcpanel', .3, 'Nora’s MacBook']]) {
+      shown(id, l, T, 9, { s: .8, dy: id === 'macpanel' ? -8 : 10 });
+      const e = $(id), lag = id === 'macpanel' ? 0 : .09, off = l > PAUSE + lag && l < PLAY + lag, k = fade(l, PAUSE + lag, PLAY + lag, .18), q = s => e.querySelector(s);
+      text(q('.st span'), off ? 'Paused' : 'Connected to ' + peer); q('.st u').style.background = off ? '#f59e0b' : '#0d0d0f';
+      q('.pw circle').style.fill = `rgb(${lerp(13, 255, k)},${lerp(13, 255, k)},${lerp(15, 255, k)})`; q('.pause').style.cssText = `stroke:#fff;opacity:${1 - k}`; q('.play').style.cssText = `fill:#0d0d0f;opacity:${k}`;
+      const beat = T => l < T + lag ? 0 : Math.exp(-(l - T - lag) * 7) * Math.sin((l - T - lag) * 18); q('.pw').style.transform = `scale(${1 - .16 * beat(PAUSE) - .16 * beat(PLAY)})`;
+      e.querySelectorAll('.d').forEach(d => d.style.opacity = lerp(1, .32, k));
+      text(q('.hint'), off ? 'Paused on both computers' : 'The pointer crosses where the screens touch');
+      const d = prog(l, UPDATE + .2 + lag, UPDATE + 1.15 + lag, smooth), state = l < UPDATE + .08 + lag ? 0 : d < 1 ? 1 : 2;
+      text(q('.up span'), ['Version 0.13.0 is available', 'Downloading 0.13.0…', 'Version 0.13.0 is ready'][state]); q('.up span').style.top = lerp(14, 11, fade(l, UPDATE + .08 + lag, UPDATE + 1.2 + lag, .12)) + 'px';
+      const b = q('.up b'); text(b, ['Update both', '', 'Restart both'][state]); b.style.opacity = state === 1 ? 0 : 1; b.style.transform = `scale(${state === 2 ? lerp(.8, 1, spring(l - UPDATE - 1.15 - lag)) : 1 - .06 * fade(l, UPDATE - .05, UPDATE + .1, .05)})`;
+      q('.up i').style.width = 202 * d + 'px'; q('.up i').style.opacity = state === 1 ? 1 : 0;
+    }
+  };
+});
+scene('end', 4.1, [], ({ cam }) => { cam(-.3, .8, 636, 366, .97); return () => {}; });
+
+const IDS = Object.fromEntries(SCENES.map(s => [s.name, s]));
+const STAGE = [IDS.type.a - .35, IDS.end.a - .12];
+// Everything that only one scene shows, so that the others can leave it alone.
+const OWN = { type: ['board'], copy: ['macnotes', 'keysC', 'keysV'], drag: ['finder', 'held', 'macright', 'mcard', 'mlabel', 'dl1', 'pcleft'], shot: ['stats', 'report', 'keysS', 'dim', 'marquee', 'flashbox', 'cross', 'shot', 'inserted'], airdrop: ['photos', 'pctop'], 'airdrop-pc': ['menu', 'airwin', 'hcard', 'doc'], 'iphone-copy': ['chat', 'invite', 'keysP'], both: ['macpanel', 'pcpanel'] };
+const SHARED = ['pcard', 'pfolder', 'plabel', 'wcard', 'touch'];
+
+// The words of a caption come up one after the other.
+let words = null;
+function caption(t) {
+  const s = SCENES.find(s => s.caption.length && t >= s.a - .1 && t < s.b - .1), e = $('caption');
+  if (words !== s) { words = s; e.innerHTML = ''; if (s) for (const [part, at] of s.caption) part.split(/(?<=\s)/).filter(w => w.trim() || w).forEach((w, i) => { const n = document.createElement('span'); n.textContent = w; n._at = at + i * .045; n._part = at; e.append(n); });
+    const late = s ? [...e.children].find(n => n._part > s.caption[0][1]) : null; e._late = late && late._part; e._room = late ? e.lastChild.offsetLeft + e.lastChild.offsetWidth - late.offsetLeft : 0; }
+  if (!s) return;
+  const l = t - s.a, gone = prog(l, s.b - s.a - .36, s.b - s.a - .1, smooth);
+  e.style.transform = `translateX(${(e._late ? e._room / 2 * (1 - prog(l, e._late - .12, e._late + .5)) : 0).toFixed(3)}px)`;
+  for (const n of e.children) { const k = out((l - n._at) / .55); n.style.opacity = clamp((l - n._at) / .22) * (1 - gone); n.style.transform = `translateY(${(20 * (1 - k) - 10 * gone).toFixed(3)}px)`; }
+}
+// Two screens slide together into the app icon.
+const mark = d => { const sq = (x, y) => `M${x + 86} ${y}h188a86 86 0 0 1 86 86v188a86 86 0 0 1-86 86h-188a86 86 0 0 1-86-86v-188a86 86 0 0 1 86-86z`; return sq(255 - d, 306) + sq(409 + d, 358); };
+function cards(t) {
+  const E = IDS.end.a, first = t < 10, l = first ? t : t - E, leave = first ? prog(t, 1.72, 2.1) : 0;
+  const o = first ? 1 - leave : clamp((l - .1) / .3);
+  put('card2', { y: -18 * leave, s: 1 + .05 * leave, o }); put('tm', { o: first ? 0 : clamp((l - 1.1) / .4) });
+  if (o <= 0) return;
+  text('cardline', first ? 'One keyboard and mouse for your Mac and PC.' : 'One keyboard and mouse. Mac, PC and iPhone.');
+  const T = first ? -.1 : .1, k = spring((l - T - .12) * .9);
+  $('iconmark').setAttribute('d', mark(118 * (1 - k)));
+  put('icon', { s: first ? lerp(.94, 1, out((l + .2) / .8)) : lerp(.7, 1, spring(l - .1)) });
+  const line = (id, at) => { const k = out((l - at) / .6); put(id, { y: 22 * (1 - k), o: Math.max(.003, clamp((l - at) / .25)) }); };
+  line('cardname', first ? -.3 : .32); line('cardline', first ? -.14 : .5); $('cardsmall').style.visibility = first ? 'hidden' : ''; line('cardsmall', first ? 0 : .78);
+}
 
 window.frame = t => {
-  // Title and end cards.
-  const intro = fade(t, -1, 1.6), outro = clamp((t - 19) / .4);
-  set('card2', { opacity: Math.max(intro, outro) });
-  $('cardline').textContent = t < 10 ? 'One keyboard and mouse for your Mac and PC.' : 'One keyboard and mouse. Mac and PC. AirDrop to your PC.';
-  $('cardsmall').style.opacity = t < 10 ? 0 : 1;
-  set('stage', { opacity: Math.min(clamp((t - 1.3) / .5), 1 - clamp((t - 18.6) / .4)) });
-  const cap = captions.find(([a, b]) => t >= a && t < b);
-  $('caption').textContent = cap ? cap[2] : '';
-  set('caption', { opacity: cap ? fade(t, cap[0], cap[1], .25) : 0 });
+  cards(t); caption(t);
+  const on = t > STAGE[0] && t < STAGE[1] + .5; if (hide('stage', !on)) return;
+  const [cx, cy, z] = camera(t);
+  $('stage').style.transform = `translate(${(640 - cx * z).toFixed(3)}px,${(360 - cy * z).toFixed(3)}px) scale(${z.toFixed(5)})`;
+  // The computers come in from both sides, and leave the same way.
+  const inn = out((t - STAGE[0]) / .95), go = prog(t, STAGE[1], STAGE[1] + .45, v => v * v * v), o = clamp((t - STAGE[0]) / .3) * (1 - prog(t, STAGE[1] + .1, STAGE[1] + .42, smooth));
+  put('mac', { x: -190 * (1 - inn) - 260 * go, o }); put('pc', { x: 190 * (1 - inn) + 260 * go, o });
+  const H = IDS.airdrop.a - .15, G = IDS['iphone-copy'].b - .3, rise = spring((t - H) * .72), drop = prog(t, G, G + .5, v => v * v * v);
+  put('phone', { y: 520 * (1 - rise) + 520 * drop - 14, s: PHONE.k, r: 3 * (1 - clamp(rise)), o: t > H && t < G + .5 ? 1 : 0 });
 
-  // The pointer: Mac -> PC, into the notes, back to the Mac.
-  let cx = 300, cy = 380, show = t > 1.9 && t < 12.6;
-  if (t < 3.6) { const k = prog(t, 2.2, 3.6); cx = lerp(300, 584, k); cy = lerp(380, 330, k); }
-  else if (t < 9.6) { const k = prog(t, 3.65, 4.6); cx = lerp(700, 905, k); cy = lerp(330, 300, k); }
-  else if (t < 10.25) { const k = prog(t, 9.6, 10.2); cx = lerp(905, 700, k); cy = lerp(300, 330, k); }
-  else { const k = prog(t, 10.3, 10.9); cx = lerp(584, 360, k); cy = lerp(330, 335, k); }
-  set('cursor', { left: cx, top: cy, opacity: show ? 1 : 0 });
-  const clickAt = [4.8, 8.8, 11.0].find(c => t >= c && t < c + .45);
-  set('click', { left: cx - 17, top: cy - 17, opacity: clickAt ? 1 - (t - clickAt) / .45 : 0, transform: `scale(${clickAt ? .6 + (t - clickAt) : 1})` });
+  for (const id of SHARED) hide(id);
+  for (const s of SCENES) {
+    const l = t - s.a, mine = OWN[s.name];
+    if (!mine) continue;
+    if (l < -.6 || t > s.b + .45) { mine.forEach(id => hide(id)); continue; }
+    if (s.name !== 'type') { const keep = SHARED.map(id => [id, $(id)._off, $(id).style.cssText]); s.draw(l, t); if (l < 0 || t > s.b) for (const [id, h, css] of keep) if (!h && $(id)._off) { hide(id, false); $(id).style.cssText = css; } }
+    else s.draw(l, t);
+  }
+  // Notes on the PC stay for two scenes: typed, selected, copied.
+  const c = t - IDS.copy.a, ty = t - IDS.type.a;
+  if (t < IDS.copy.b + .4) {
+    shown('pcnotes', ty, -.1, IDS.copy.b - IDS.type.a - .2);
+    const [px] = pointer(t), now = clamp((ty - TYPE[0]) / (TYPE[1] - TYPE[0])) * TYPED.length, done = now <= 0 ? 0 : Math.ceil(now);
+    const e = $('pctext'), full = TYPED.slice(0, done);
+    const x = c > .3 ? clamp(px - MAC.w - 127, 0, 400) : 0, sel = c > .3 ? (c < 1.0 ? x : 999) : 0, glow = c > 1.25 ? Math.exp(-(c - 1.25) * 5) : 0;
+    html(e, `<span class="abs" style="left:0;top:0;bottom:0"></span><span style="position:relative">${full}</span>`);
+    const box = e.firstChild; box.style.width = Math.min(sel, e.offsetWidth) + 'px'; box.style.background = `rgb(${lerp(191, 96, glow)},${lerp(219, 165, glow)},${lerp(254, 250, glow)})`;
+    $('pccaret').style.opacity = c > .3 ? 0 : ty > 2.25 && (ty < TYPE[1] + .1 || Math.floor((ty - TYPE[1]) * 2.1) % 2 === 0) ? 1 : 0;
+  } else hide('pcnotes');
+  // Downloads on the PC stays for the next scene, where something in it goes on.
+  const a = t - IDS.airdrop.a, open = SENT + .3 + 1.0 - .44 + LAND + .22;
+  shown('dl2', a, open, IDS['airdrop-pc'].b - IDS.airdrop.a - .35, { s: .5, dy: 0 });
+  const p = t - IDS['airdrop-pc'].a; $('r2a').firstChild.style.opacity = 1 - clamp((p - MENU) / .08); $('r2c').firstChild.style.opacity = clamp((p - MENU) / .08);
+  for (const r of ['r1b', 'r1c', 'r2b', 'r2d']) $(r).firstChild.style.opacity = 0;
+  text('menuapp', t < IDS.copy.a + 1.5 ? 'Finder' : t < IDS.drag.a ? 'Notes' : t < IDS.shot.a ? 'Finder' : t < IDS.airdrop.a ? 'Writer' : 'Finder');
 
-  // Notes on the PC: typing, then selecting.
-  set('pcnotes', { opacity: Math.min(clamp((t - 4.3) / .3), 1 - clamp((t - 12.4) / .3)) });
-  const n = Math.floor(clamp((t - 5.4) / 2.4) * TYPED.length);
-  const typed = TYPED.slice(0, n) + (t > 5.2 && t < 8.0 && Math.floor(t * 2.5) % 2 ? '|' : '');
-  $('pctext').innerHTML = t > 9.0 ? `<span class="sel">${TYPED}</span>` : typed;
-  // Notes on the Mac: pasted.
-  set('macnotes', { opacity: Math.min(clamp((t - 10.2) / .3), 1 - clamp((t - 12.4) / .3)) });
-  $('mactext').textContent = t > 11.3 ? TYPED : '';
-  const chip = t >= 9.2 && t < 9.9 ? ['⌘C', 900, 420] : t >= 11.0 && t < 11.7 ? ['⌘V', 330, 410] : null;
-  set('chip', { opacity: chip ? 1 : 0, left: chip ? chip[1] : 0, top: chip ? chip[2] : 0 });
-  if (chip) $('chip').textContent = chip[0];
-
-  // AirDrop: iPhone -> Mac -> PC's Downloads.
-  set('phone', { opacity: clamp((t - 12.6) / .4), transform: `translateX(${(1 - prog(t, 12.6, 13.2)) * -60}px)` });
-  let card = null;
-  if (t >= 13.4 && t < 14.6) { const k = prog(t, 13.4, 14.6); card = [lerp(70, 330, k), lerp(430, 330, k) - Math.sin(k * Math.PI) * 120]; }
-  else if (t >= 14.6 && t < 15.0) card = [330, 330];
-  else if (t >= 15.0 && t < 16.0) { const k = prog(t, 15.0, 16.0); card = [lerp(330, 790, k), lerp(330, 270, k) - Math.sin(k * Math.PI) * 140]; }
-  set('card', { opacity: card ? 1 : 0, left: card ? card[0] : 0, top: card ? card[1] : 0, transform: `rotate(${card ? Math.sin(t * 3) * 8 : 0}deg)` });
-  set('toast', { opacity: fade(t, 14.4, 16.2, .25) });
-  set('downloads', { opacity: Math.min(clamp((t - 15.7) / .3), 1) * (t < 19 ? 1 : 0) });
-  set('newrow', { opacity: clamp((t - 16.0) / .3) });
+  // The pointer: on one screen at a time.
+  const [x, y] = pointer(t), mac = x < MAC.w, sl = t - IDS.shot.a, snap = sl > 1.25 && sl < SNAP[1] + .1, vis = clamp((t - IDS.type.a - .3) / .25) * (snap ? 0 : 1);
+  const hit = CLICKS.find(T => t >= T && t < T + .5), down = CLICKS.reduce((m, T) => Math.max(m, fade(t, T - .1, T + .14, .08, .1)), Math.max(fade(t - IDS.drag.a, GRAB - .1, DROP, .1), fade(sl, 4.22, 5.5, .1)));
+  for (const [d, here, X, Y] of [['m', mac, x, y - MAC.y], ['p', !mac, x - MAC.w, y - PC.y]]) {
+    put(d + 'cur', { x: X, y: Y, s: 1 - .13 * down, o: here ? vis : 0 });
+    put(d + 'ring', hit && here ? { x: X, y: Y, s: .45 + .95 * out((t - hit) / .5), o: 1 - smooth((t - hit) / .5) } : { o: 0 });
+  }
 };
-window.DURATION = END;
+window.DURATION = clock;
+window.SCENES = SCENES.map(({ name, a, b }) => ({ name, a, b }));
 frame(0);
 </script>
 </body></html>
