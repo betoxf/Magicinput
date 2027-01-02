@@ -4,9 +4,11 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 ## [Unreleased]
 
+## [0.13.1] - 2027-01-02
+
 ### Added
 
-- Spotlight has a card for Teams Chat Backup, which opens its Chrome Web Store page.
+- **More from Bullfighter Studio** has a card for Teams Chat Backup, which opens its Chrome Web Store page.
 
 ## [0.13.0] - 2027-01-02
 
@@ -246,6 +248,7 @@ First public release (superseded by 0.1.1; its downloads were withdrawn).
 - Signed and notarized universal macOS app; Windows build with its own icon.
 
 
+[0.13.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.13.1
 [0.13.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.13.0
 [0.12.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.12.0
 [0.11.2]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.2
