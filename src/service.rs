@@ -118,6 +118,23 @@ pub fn installed() -> bool {
     plist_path().exists()
 }
 
+/// Run the app that just replaced this one: the background service (which starts the menu bar
+/// icon) if it's turned on for this copy, otherwise the panel. Ends this program.
+#[cfg(target_os = "macos")]
+pub fn restart_updated(icon: bool) -> ! {
+    use std::os::unix::process::CommandExt;
+    let exe = std::env::current_exe().unwrap_or_default();
+    let ours = std::fs::read_to_string(plist_path()).is_ok_and(|p| p.contains(&format!("<string>{}</string>", exe.display())));
+    if ours {
+        // Of its own group: launchd also ends what the old service started, like this program.
+        let _ = Command::new("launchctl").args(["kickstart", "-k", &format!("{}/{LABEL}", gui_domain())]).process_group(0).spawn();
+    }
+    if !ours || !icon {
+        let _ = Command::new(exe).arg("settings").process_group(0).spawn();
+    }
+    std::process::exit(0);
+}
+
 #[cfg(target_os = "macos")]
 pub fn uninstall() -> Result<String, String> {
     let _ = run(Command::new("launchctl").args(["bootout", &format!("{}/{LABEL}", gui_domain())]));
@@ -314,18 +331,25 @@ fn shortcut(target: &std::path::Path) {
 /// startup task and firewall rule, so this asks via the usual Windows prompt.
 #[cfg(windows)]
 pub fn set_elevated(enable: bool) -> Result<(), String> {
-    use windows_sys::Win32::Foundation::CloseHandle;
     if packaged() {
         return if enable { install_packaged() } else { uninstall() }.map(|_| ());
     }
-    use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
-    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-
-    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("magicinput.exe");
     // Installing from a new download closes the other settings windows, but not this one.
     let args = if enable { format!("install --keep {}", std::process::id()) } else { "uninstall".into() };
-    let (verb, file, args) = (wide("runas"), wide(&exe.display().to_string()), wide(&args));
+    run_elevated(&exe, &args).map(|_| ())
+}
+
+/// Run a program as administrator, wait for it and return its exit code.
+#[cfg(windows)]
+pub fn run_elevated(exe: &std::path::Path, args: &str) -> Result<u32, String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (verb, file, args) = (wide("runas"), wide(&exe.display().to_string()), wide(args));
+    let mut code = 0;
     unsafe {
         let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
         info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -338,9 +362,10 @@ pub fn set_elevated(enable: bool) -> Result<(), String> {
             return Err("Windows didn't allow it".into());
         }
         WaitForSingleObject(info.hProcess, INFINITE);
+        GetExitCodeProcess(info.hProcess, &mut code);
         CloseHandle(info.hProcess);
     }
-    Ok(())
+    Ok(code)
 }
 
 #[cfg(windows)]

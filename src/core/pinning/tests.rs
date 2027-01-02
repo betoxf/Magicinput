@@ -252,9 +252,16 @@ fn shaking_a_pinned_pointer_releases_it_without_a_keyboard_or_peer_response() {
     request(&source, POINTER, false);
     assert_eq!(rx.try_recv().unwrap(), Msg::Pin(POINTER));
     drop(rx);
-    for dx in [150.0, -150.0, 150.0, -150.0, 150.0] {
-        assert!(source.on_local_input(LocalEvent::Move { x: 0.0, y: 0.0, dx, dy: 0.0 }));
-    }
+    let shake = || {
+        for dx in [150.0, -150.0, 150.0, -150.0, 150.0] {
+            assert!(source.on_local_input(LocalEvent::Move { x: 0.0, y: 0.0, dx, dy: 0.0 }));
+        }
+    };
+    shake();
+    assert_eq!(source.status().sending, POINTER, "the peer still answers");
+    source.st.lock().unwrap().shake = Shake::default();
+    *source.heard.lock().unwrap() -= SILENT;
+    shake();
     assert!(!source.is_remote());
     assert_eq!(source.status().sending, NONE);
     assert!(!source.on_local_input(button(true)));

@@ -48,6 +48,9 @@ const AUTO_GAP: f64 = 120.0;
 const GAP_RESET: Duration = Duration::from_millis(300);
 /// Give the user time to move away from the edge after an emergency return.
 const RECOVERY_PAUSE: Duration = Duration::from_secs(2);
+/// The other computer sends something at least every second. After this long without a word it
+/// isn't answering, and shaking the pointer brings it back.
+const SILENT: Duration = Duration::from_secs(2);
 
 /// The pointer's way through the gap between the two screens.
 #[derive(Default)]
@@ -214,6 +217,8 @@ pub struct Core {
     clipboard_io: Mutex<()>,
     start: Instant,
     delay: Mutex<Delay>,
+    /// When the other computer last sent anything.
+    heard: Mutex<Instant>,
     replay: Mutex<VecDeque<Msg>>,
     replay_cv: Condvar,
 }
@@ -228,6 +233,7 @@ impl Core {
             clipboard_io: Mutex::new(()),
             start: Instant::now(),
             delay: Mutex::new(Delay { min_cur: i64::MAX, min_prev: i64::MAX, window_start: Instant::now() }),
+            heard: Mutex::new(Instant::now()),
             replay: Mutex::new(VecDeque::new()),
             replay_cv: Condvar::new(),
             st: Mutex::new(State {
@@ -361,7 +367,8 @@ impl Core {
             match ev {
                 LocalEvent::Move { dx, dy, .. } => {
                     let s = platform::pointer_scale();
-                    if st.shake.moved(dx / s, Instant::now()) {
+                    // While it answers, this is just how people look for a pointer, play or draw.
+                    if st.shake.moved(dx / s, Instant::now()) && self.heard.lock().unwrap().elapsed() >= SILENT {
                         self.recover(&mut st, "pointer shake");
                         return true;
                     }
@@ -499,6 +506,11 @@ impl Core {
                 false
             }
         }
+    }
+
+    /// The other computer sent something, even if only a ping.
+    pub fn heard(&self) {
+        *self.heard.lock().unwrap() = Instant::now();
     }
 
     /// A message from the other computer.
@@ -727,6 +739,7 @@ impl Core {
     pub fn on_connect(&self, peer: Peer, out: Sender<Msg>) {
         // New peer clock: start the delay baseline over.
         *self.delay.lock().unwrap() = Delay { min_cur: i64::MAX, min_prev: i64::MAX, window_start: Instant::now() };
+        self.heard();
         let mut st = self.st.lock().unwrap();
         st.out = Some(out);
         st.side = self.cfg.read().unwrap().peer_side.or(peer.side_hint.map(Side::opposite));
@@ -1242,17 +1255,32 @@ mod tests {
         assert!(!core.on_local_input(LocalEvent::Button { button: Button::Left, down: true }));
     }
 
+    /// Five strokes side to side; whether the pointer is still on the other computer after them.
+    fn shake(core: &Core) -> bool {
+        for step in [1.0, -1.0, 1.0, -1.0, 1.0] {
+            let dx = step * 130.0 * platform::pointer_scale();
+            core.on_local_input(LocalEvent::Move { x: 0.0, y: 0.0, dx, dy: 0.0 });
+        }
+        core.is_remote()
+    }
+
+    #[test]
+    fn a_shake_only_returns_when_the_other_computer_stopped_answering() {
+        let (core, rx) = forwarding();
+        assert!(shake(&core), "looking for the pointer, or a game");
+        assert!(rx.try_iter().all(|m| matches!(m, Msg::Move { .. })), "the movement goes through");
+        *core.heard.lock().unwrap() -= SILENT;
+        assert!(!shake(&core));
+        assert!(matches!(rx.try_iter().last(), Some(Msg::Leave { .. })));
+    }
+
     #[test]
     fn shake_returns_mid_drag_without_waiting_for_windows_or_clipboard_io() {
         let (core, rx) = forwarding();
         let _busy = core.clipboard_io.lock().unwrap();
+        *core.heard.lock().unwrap() -= SILENT;
         core.on_local_input(LocalEvent::Button { button: Button::Left, down: true });
-        for step in [1.0, -1.0, 1.0, -1.0, 1.0] {
-            assert!(core.is_remote());
-            let dx = step * 130.0 * platform::pointer_scale();
-            assert!(core.on_local_input(LocalEvent::Move { x: 0.0, y: 0.0, dx, dy: 0.0 }));
-        }
-        assert!(!core.is_remote());
+        assert!(!shake(&core));
         assert!(matches!(rx.try_iter().last(), Some(Msg::Leave { .. })));
         // A delayed crossing must not immediately take over again.
         core.on_remote(Msg::Enter { ratio: 0.5, side: Side::Right });

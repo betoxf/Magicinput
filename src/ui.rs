@@ -26,8 +26,13 @@ use crate::{platform, service, status, update};
 /// Local port a running window listens on, so opening the app again just brings it forward.
 const UI_PORT: u16 = 24843;
 const HTML: &str = include_str!("ui.html");
+/// The small "update available" window next to the icon.
+const NOTICE_HTML: &str = include_str!("notice.html");
 /// Width of the panel, in points.
 const PANEL_W: f64 = 360.0;
+const NOTICE_W: f64 = 300.0;
+/// How often to see whether the daily update check is due.
+const CHECK_EVERY: Duration = Duration::from_secs(3600);
 #[cfg(target_os = "macos")]
 const TRAY_PNG: &[u8] = include_bytes!("../assets/menubar.png");
 #[cfg(not(target_os = "macos"))]
@@ -43,13 +48,14 @@ enum UserEvent {
     /// Start-at-login finished changing (it can take a moment, or an admin prompt on Windows).
     LoginChanged,
     UpdateChecked(update::State),
+    UpdateInstalled(Result<(), String>),
     /// Another window came to the front (Windows; see `watch_activation`).
     #[cfg_attr(not(windows), allow(dead_code))]
     Deactivated,
 }
 
 struct Tray {
-    _icon: TrayIcon,
+    icon: TrayIcon,
     status: MenuItem,
 }
 
@@ -141,6 +147,8 @@ pub fn run(background: bool) {
     {
         use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
         event_loop.set_activation_policy(ActivationPolicy::Accessory);
+        // At login or after an update only the icon appears: leave the app in use in front.
+        event_loop.set_activate_ignoring_other_apps(!background);
     }
     let proxy = event_loop.create_proxy();
 
@@ -211,11 +219,27 @@ pub fn run(background: bool) {
     let store = false;
     let mut release = if store { update::State::Store } else { update::State::Idle };
     let mut checked_at = None;
+    // Update on restart. Not in the start that follows an update, so one can never loop.
+    let mut at_start = background && !store && cfg.check_updates && cfg.auto_update && cfg.updated_from.is_empty();
+    if !cfg.updated_from.is_empty() {
+        if !store && cfg.updated_from != env!("CARGO_PKG_VERSION") {
+            release = update::State::Updated;
+        }
+        save(|c| c.updated_from.clear());
+    }
+    // The notice next to the icon, what it says, and what the user doesn't need to hear again.
+    let mut notice: Option<(Window, WebView)> = None;
+    let mut said = None;
+    let mut seen = update::State::Available(cfg.update_later);
+    let started = std::time::Instant::now();
+    // Give the network a moment after signing in.
+    let mut look_at = started + Duration::from_secs(if at_start { 10 } else { 60 });
 
     event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
         let mut show = false;
         let mut manual_check = false;
+        let mut daily_check = false;
         // Opened by hand (Spotlight, Finder, the Start menu), not just from the icon.
         let mut opened = false;
         match event {
@@ -262,16 +286,48 @@ pub fn run(background: bool) {
                     } else {
                         win = None;
                         tray = None;
+                        release = update::State::Idle;
                     }
                 }
                 _ => {}
             },
             Event::UserEvent(UserEvent::LoginChanged) => login = service::installed(),
             Event::UserEvent(UserEvent::UpdateChecked(result)) => {
+                if result == update::State::Failed {
+                    checked_at = None; // try again within the hour
+                    if at_start && started.elapsed() < update::START {
+                        look_at = std::time::Instant::now() + Duration::from_secs(60);
+                    }
+                }
                 release = result;
+                if at_start && release != update::State::Failed {
+                    at_start = false;
+                    if release.installs_at_start(started.elapsed(), shown || in_use(&status::read())) {
+                        install_update(&mut release, &proxy);
+                    }
+                }
                 let _ = proxy.send_event(UserEvent::Tick);
             }
+            Event::UserEvent(UserEvent::UpdateInstalled(result)) => {
+                #[cfg(target_os = "macos")]
+                if result.is_ok() {
+                    service::restart_updated(tray.is_some());
+                }
+                if let (Err(e), update::State::Installing(v)) = (result, &release) {
+                    eprintln!("update: {e}");
+                    release = update::State::InstallFailed(v.clone());
+                    save(|c| c.updated_from.clear());
+                    let _ = proxy.send_event(UserEvent::Tick);
+                }
+            }
             Event::UserEvent(UserEvent::Tick) => {
+                if std::time::Instant::now() >= look_at {
+                    look_at = std::time::Instant::now() + CHECK_EVERY;
+                    daily_check = true;
+                }
+                if release == update::State::Updated && started.elapsed() > Duration::from_secs(10) {
+                    release = update::State::Idle;
+                }
                 let st = status::read();
                 quit_failed &= st.is_some();
                 if let Some(t) = &tray {
@@ -330,7 +386,7 @@ pub fn run(background: bool) {
                         loaded = true;
                         height = v.as_f64().unwrap_or(560.0);
                         if let Some((w, wv)) = &win {
-                            place(w, anchor, height);
+                            place(w, anchor, PANEL_W, height);
                             w.set_visible(true);
                             w.set_focus();
                             shown = true;
@@ -344,7 +400,7 @@ pub fn run(background: bool) {
                     "resize" => {
                         height = v.as_f64().unwrap_or(height);
                         if shown && let Some((w, _)) = &win {
-                            place(w, anchor, height);
+                            place(w, anchor, PANEL_W, height);
                         }
                         return;
                     }
@@ -365,7 +421,26 @@ pub fn run(background: bool) {
                     "report" => open_url(&update::report_url()),
                     "check_update" => manual_check = true,
                     "check_updates" if !store => save(|c| c.check_updates = v.as_bool().unwrap_or(false)),
-                    "update" if matches!(release, update::State::Available(_)) => open_url(update::RELEASES_URL),
+                    "release_page" => open_url(update::RELEASES_URL),
+                    "auto_update" if !store => save(|c| c.auto_update = v.as_bool().unwrap_or(false)),
+                    "update" => install_update(&mut release, &proxy),
+                    "notice_ready" => {
+                        if let Some((w, _)) = &notice {
+                            // By the icon on a Mac; where Windows shows its own notifications on a PC.
+                            let icon = tray.as_ref().and_then(|t| t.icon.rect()).filter(|_| cfg!(target_os = "macos"));
+                            place(w, icon, NOTICE_W, v.as_f64().unwrap_or(90.0));
+                            if !w.is_visible() {
+                                w.set_visible(true);
+                            }
+                        }
+                        return;
+                    }
+                    "notice_later" => {
+                        seen = release.clone();
+                        if let update::State::Available(v) = &release {
+                            save(|c| c.update_later = v.clone());
+                        }
+                    }
                     "close" => {
                         close_panel(&mut win, &mut shown, tray.is_some());
                         closed_at = std::time::Instant::now();
@@ -402,6 +477,7 @@ pub fn run(background: bool) {
                 }
             }
             // Dropping the window frees the web view entirely.
+            Event::WindowEvent { window_id, .. } if win.as_ref().is_none_or(|(w, _)| w.id() != window_id) => {}
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => win = None,
             // Like a menu: clicking anywhere else closes the panel.
             Event::WindowEvent { event: WindowEvent::Focused(false), .. } if shown && !cfg!(windows) => {
@@ -426,8 +502,8 @@ pub fn run(background: bool) {
             save(|c| c.show_tray = true);
             tray = make_tray();
         }
-        // Check only on request or when opening the panel, never on service or tray startup.
-        if show || manual_check {
+        // On request, or once a day if the user turned that on.
+        if show || manual_check || daily_check {
             let now = crate::license::now();
             if release.can_check(manual_check, Config::load().check_updates, checked_at, now) {
                 checked_at = Some(now);
@@ -443,7 +519,7 @@ pub fn run(background: bool) {
             match &win {
                 // Kept from last time (icon mode): attach it again and replay the entrance.
                 Some((w, wv)) if loaded && !w.is_visible() => {
-                    place(w, anchor, height);
+                    place(w, anchor, PANEL_W, height);
                     refresh_screens(target, wv, loaded, &mut names);
                     let _ = wv.evaluate_script(&format!("reopen({})", state(&status::read(), login, &names, &release)));
                     w.set_visible(true);
@@ -461,17 +537,85 @@ pub fn run(background: bool) {
                 }
             }
         }
+        // The panel says it all itself while it's open.
+        if (shown || show) && seen != release {
+            seen = release.clone();
+        }
+        let say = if shown || show { None } else { release.notice(&seen, said.as_ref()) };
+        if say != said {
+            match (&say, &notice) {
+                (Some(s), Some((_, wv))) => {
+                    let _ = wv.evaluate_script(&format!("render({})", notice_state(s)));
+                }
+                (Some(s), None) => notice = open_notice(target, &proxy, s),
+                (None, _) => notice = None,
+            }
+            said = say;
+        }
         // Nothing on screen and no icon: nothing left to do.
-        if win.is_none() && tray.is_none() {
+        if win.is_none() && tray.is_none() && notice.is_none() && !matches!(release, update::State::Installing(_)) {
             *flow = ControlFlow::Exit;
         }
     });
 }
 
+/// Download and install the release on offer. `UpdateInstalled` reports back, unless the new
+/// version has already taken over.
+fn install_update(release: &mut update::State, proxy: &EventLoopProxy<UserEvent>) {
+    let (update::State::Available(v) | update::State::InstallFailed(v)) = &*release else { return };
+    let version = v.clone();
+    *release = update::State::Installing(version.clone());
+    save(|c| c.updated_from = env!("CARGO_PKG_VERSION").into());
+    let p = proxy.clone();
+    std::thread::spawn(move || {
+        let _ = p.send_event(UserEvent::UpdateInstalled(update::install(&version)));
+    });
+}
+
+/// A keyboard or pointer is on the other computer right now, in either direction.
+fn in_use(st: &Option<status::Status>) -> bool {
+    st.as_ref().is_some_and(|s| s.controlling || s.controlled || s.keyboard_to_peer || s.sending.any() || s.receiving.any())
+}
+
 fn open_window(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>) -> Option<(Window, WebView)> {
+    let (window, webview) = glass_window(target, proxy, HTML, LogicalSize::new(PANEL_W, 560.0), true)?;
+    #[cfg(windows)]
+    watch_activation(&window, proxy.clone());
+    let _ = proxy.send_event(UserEvent::Tick);
+    Some((window, webview))
+}
+
+/// The page asks to be shown once it knows its height ("notice_ready").
+fn open_notice(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>, release: &update::State) -> Option<(Window, WebView)> {
+    let html = NOTICE_HTML.replace("/*STATE*/", &notice_state(release));
+    glass_window(target, proxy, &html, LogicalSize::new(NOTICE_W, 90.0), false)
+}
+
+fn notice_state(release: &update::State) -> String {
+    let c = Config::load();
+    json!({
+        "auto_update": c.check_updates && c.auto_update,
+        "os": if cfg!(target_os = "macos") { "mac" } else { "windows" },
+        "version": env!("CARGO_PKG_VERSION"),
+        "update": release,
+    })
+    .to_string()
+}
+
+/// A borderless window on top of the others, hidden until its page is drawn. Without `focus` it
+/// never takes the keyboard from the app in use, and its buttons work on the first click.
+fn glass_window(
+    target: &tao::event_loop::EventLoopWindowTarget<UserEvent>,
+    proxy: &EventLoopProxy<UserEvent>,
+    html: &str,
+    size: LogicalSize<f64>,
+    focus: bool,
+) -> Option<(Window, WebView)> {
     let builder = WindowBuilder::new()
         .with_title("MagicInput")
-        .with_inner_size(LogicalSize::new(PANEL_W, 560.0))
+        .with_inner_size(size)
+        .with_focused(focus)
+        .with_focusable(focus)
         .with_resizable(false)
         .with_decorations(false)
         .with_transparent(true)
@@ -490,8 +634,10 @@ fn open_window(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy
     let window = builder.build(target).ok()?;
     let p = proxy.clone();
     let webview = WebViewBuilder::new()
-        .with_html(HTML)
+        .with_html(html)
         .with_transparent(true)
+        .with_focused(focus)
+        .with_accept_first_mouse(!focus)
         .with_ipc_handler(move |req| {
             let _ = p.send_event(UserEvent::Ipc(req.body().clone()));
         })
@@ -505,11 +651,7 @@ fn open_window(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy
         let _ = apply_vibrancy(&window, NSVisualEffectMaterial::Popover, Some(NSVisualEffectState::Active), Some(16.0));
     }
     #[cfg(windows)]
-    {
-        let _ = window_vibrancy::apply_acrylic(&window, None);
-        watch_activation(&window, proxy.clone());
-    }
-    let _ = proxy.send_event(UserEvent::Tick);
+    let _ = window_vibrancy::apply_acrylic(&window, None);
     Some((window, webview))
 }
 
@@ -559,10 +701,10 @@ fn close_panel(win: &mut Option<(Window, WebView)>, shown: &mut bool, keep: bool
     }
 }
 
-/// Size the panel and attach it under the menu bar icon (above it when the taskbar is at the
-/// bottom, as on Windows). Without an icon it sits at the top right, under the menu bar.
-fn place(w: &Window, anchor: Option<tray_icon::Rect>, height: f64) {
-    w.set_inner_size(LogicalSize::new(PANEL_W, height));
+/// Size the panel (or the notice) and attach it under the menu bar icon (above it when the
+/// taskbar is at the bottom, as on Windows). Without an icon it sits at the top right, under the menu bar.
+fn place(w: &Window, anchor: Option<tray_icon::Rect>, width: f64, height: f64) {
+    w.set_inner_size(LogicalSize::new(width, height));
     let monitors: Vec<_> = w.available_monitors().collect();
     let in_monitor = |m: &tao::monitor::MonitorHandle, x: f64, y: f64| {
         let (p, s) = (m.position(), m.size());
@@ -581,12 +723,12 @@ fn place(w: &Window, anchor: Option<tray_icon::Rect>, height: f64) {
             let (rx, ry) = (r.position.x / k, r.position.y / k);
             let (rw, rh) = (r.size.width as f64 / k, r.size.height as f64 / k);
             let below = ry < my + mh / 2.0;
-            (rx + rw / 2.0 - PANEL_W / 2.0, if below { ry + rh + 5.0 } else { ry - height - 10.0 })
+            (rx + rw / 2.0 - width / 2.0, if below { ry + rh + 5.0 } else { ry - height - 10.0 })
         }
-        None if cfg!(target_os = "macos") => (mx + mw - PANEL_W - 10.0, my + 34.0),
-        None => (mx + mw - PANEL_W - 12.0, my + mh - height - 60.0),
+        None if cfg!(target_os = "macos") => (mx + mw - width - 10.0, my + 34.0),
+        None => (mx + mw - width - 12.0, my + mh - height - 60.0),
     };
-    let x = x.clamp(mx + 8.0, mx + mw - PANEL_W - 8.0);
+    let x = x.clamp(mx + 8.0, mx + mw - width - 8.0);
     let y = y.min(my + mh - height - 8.0).max(my + 8.0);
     w.set_outer_position(LogicalPosition::new(x, y));
 }
@@ -619,7 +761,7 @@ fn make_tray() -> Option<Tray> {
     #[cfg(target_os = "macos")]
     apply_vector_icon(&icon);
     status.set_text(status_line(&status::read()));
-    Some(Tray { _icon: icon, status })
+    Some(Tray { icon, status })
 }
 
 fn load_icon() -> Option<Icon> {
@@ -963,6 +1105,7 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
         "version": env!("CARGO_PKG_VERSION"),
         "update": release,
         "check_updates": c.check_updates,
+        "auto_update": c.auto_update,
         "hide_studio_apps": c.hide_studio_apps,
         "promotions": cards,
         "usage_available": crate::usage::available(),

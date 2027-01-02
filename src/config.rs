@@ -101,8 +101,16 @@ pub struct Config {
     pub show_tray: bool,
     /// List UCU desktops separately in the Mac panel. They never participate in sharing.
     pub show_agent_screens: bool,
-    /// Check GitHub for releases when opening the panel. Manual checks work either way.
+    /// Check GitHub for releases once a day and tell the user. Manual checks work either way.
     pub check_updates: bool,
+    /// Install a new release when MagicInput starts (at sign-in), instead of only telling.
+    pub auto_update: bool,
+    /// The release the user said "Later" to; only a newer one brings the notice back.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub update_later: String,
+    /// The version an update started from, so the new one can say it's done.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub updated_from: String,
     /// Hide the local, dismissible link to other studio apps.
     pub hide_studio_apps: bool,
     /// Send a daily platform count when connected, only in builds with a receiver.
@@ -145,7 +153,10 @@ impl Default for Config {
             clipboard: true,
             show_tray: false,
             show_agent_screens: false,
-            check_updates: false,
+            check_updates: true,
+            auto_update: false,
+            update_later: String::new(),
+            updated_from: String::new(),
             hide_studio_apps: false,
             share_usage: false,
             keyboard_follows_click: true,
@@ -312,12 +323,12 @@ mod tests {
     }
 
     #[test]
-    fn automatic_update_checks_are_opt_in() {
+    fn automatic_checks_are_on_by_default_and_installing_is_opt_in() {
         let mut cfg: Config = toml::from_str("show_tray = true").unwrap();
-        assert!(!cfg.check_updates);
-        cfg.check_updates = true;
+        assert!(cfg.check_updates && !cfg.auto_update);
+        cfg.check_updates = false;
         let back: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
-        assert!(back.check_updates);
+        assert!(!back.check_updates, "stays off once turned off");
     }
 
     #[test]

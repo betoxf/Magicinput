@@ -258,6 +258,7 @@
   #studioClosed button { color: var(--text); font: inherit; font-weight: 550; padding: 3px; background: none; border: 0; }
   #studioClosed button:hover { text-decoration: underline; }
   #updateState { font-size: 12px; font-weight: 550; }
+  #whatsNew { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -465,15 +466,18 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
     <div class="card">
       <div class="row">
-        <div class="grow"><div id="updateState" role="status"></div><div class="pdesc" id="installed"></div></div>
+        <div class="grow"><div id="updateState" role="status"></div><div class="pdesc"><span id="installed"></span> <button id="whatsNew" hidden>What’s new</button></div></div>
         <button class="btn primary" id="updateAction">Check again</button>
       </div>
       <label class="row">
         <input type="checkbox" id="checkUpdates">
-        <span>Automatically check for updates</span>
+        <span>Automatically check for updates<span class="pdesc" style="display:block">Asks GitHub once a day and tells you about a new version.</span></span>
+      </label>
+      <label class="row">
+        <input type="checkbox" id="autoUpdate">
+        <span>Update on restart<span class="pdesc" style="display:block">Installs a new version by itself the next time you sign in.</span></span>
       </label>
     </div>
-    <div class="sheethint">When enabled, MagicInput checks GitHub as you open the panel. You choose when to download.</div>
   </div>
   <div class="sheet" id="privacySheet" inert>
     <div class="sheethead"><span>Privacy</span><button class="x" id="privacyClose" aria-label="Close privacy">
@@ -482,6 +486,7 @@
       <div class="row"><div>Your devices connect directly
         <div class="pdesc">Your keystrokes, pointer movements and clipboard stay on your local network.</div>
       </div></div>
+      <div class="row pdesc" id="updatePrivacy">Update checks ask GitHub for the newest version once a day. You can turn them off under Check for updates.</div>
       <label class="row" id="usageRow" hidden>
         <input type="checkbox" id="shareUsage">
         <span>Share daily usage count
@@ -687,10 +692,12 @@
   };
   $('updates').onclick = () => {
     updates(true);
-    if (!['available', 'checking'].includes(S.update.state)) send('check_update');
+    if (!S.update.version && S.update.state !== 'checking') send('check_update');
   };
-  $('updateAction').onclick = () => send(S.update.state === 'available' ? 'update' : 'check_update');
+  $('updateAction').onclick = () => send(S.update.version ? 'update' : 'check_update');
+  $('whatsNew').onclick = () => send('release_page');
   $('checkUpdates').onchange = () => send('check_updates', $('checkUpdates').checked);
+  $('autoUpdate').onchange = () => send('auto_update', $('autoUpdate').checked);
   $('usheetClose').onclick = () => updates(false);
   $('scrim').onclick = () => { pairing(false); licensing(false); updates(false); privacy(false); inputs(false); };
   const PHINT = 'One license covers all your computers.';
@@ -944,17 +951,24 @@
     $('usageRow').hidden = !s.usage_available;
     $('usageOff').hidden = !!s.usage_available;
     $('shareUsage').checked = !!s.share_usage;
-    const available = state === 'available';
+    const available = !!version, installing = state === 'installing';
     $('updates').hidden = state === 'store';
-    $('updates').textContent = available ? 'Update to v' + version : 'Check for updates';
+    $('updates').textContent = installing ? 'Updating…' : available ? 'Update to v' + version : 'Check for updates';
     $('updates').classList.toggle('available', available);
     $('installed').textContent = 'Installed version ' + s.version;
-    const message = available ? 'Version ' + version + ' is available'
-      : state === 'current' ? 'You’re up to date' : state === 'failed' ? 'Couldn’t check for updates' : 'Checking for updates…';
+    $('whatsNew').hidden = !available;
+    const message = installing ? 'Updating to ' + version + '…'
+      : state === 'install_failed' ? 'Couldn’t install ' + version
+      : available ? 'Version ' + version + ' is available'
+      : state === 'current' || state === 'updated' ? 'You’re up to date' : state === 'failed' ? 'Couldn’t check for updates' : 'Checking for updates…';
     if ($('updateState').textContent !== message) $('updateState').textContent = message;
-    $('updateAction').disabled = state === 'checking' || state === 'idle';
-    $('updateAction').textContent = available ? 'View release ↗' : state === 'failed' ? 'Try again' : 'Check again';
+    $('updateAction').disabled = installing || state === 'checking' || state === 'idle';
+    $('updateAction').textContent = installing ? 'Updating…' : state === 'available' ? 'Update'
+      : state === 'failed' || state === 'install_failed' ? 'Try again' : 'Check again';
     $('checkUpdates').checked = !!s.check_updates;
+    $('autoUpdate').checked = s.check_updates && s.auto_update;
+    $('autoUpdate').disabled = !s.check_updates;
+    $('updatePrivacy').hidden = state === 'store';
     $('pState').textContent = s.license ? 'Business license · ' + plan : 'Free for personal use';
     $('pDesc').textContent = s.license
       ? 'Active on this computer. Thank you for supporting MagicInput.'

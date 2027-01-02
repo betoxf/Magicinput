@@ -57,7 +57,7 @@ Update **both computers to 0.10.0 or later** to pin inputs. Automatic edge switc
 2. Open MagicInput on both computers. Click the **link icon** on one, then enter its code on the other and click **Pair**.
 3. Once the panel says **Connected**, push the pointer firmly past the left or right edge. For a precise crossing point, drag the other computer into position under **Displays**.
 
-Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows. You can also [shake the mouse or swipe the trackpad side to side](docs/USAGE.md#if-the-pointer-gets-stuck) to return.
+Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows. If the connection stalls, [shaking the mouse or swiping the trackpad side to side](docs/USAGE.md#if-the-pointer-gets-stuck) also works.
 
 <p align="center">
   <picture>
@@ -74,7 +74,7 @@ Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + 
 - **[Universal Clipboard](docs/USAGE.md#copying-from-an-iphone-or-ipad)** stays available for iPhone and iPad pastes. MagicInput leaves items marked as remote on the Mac clipboard alone.
 - **Displays** includes Sidecar iPads. Private UCU desktops stay outside the pointer path. **Show agents** lists them separately under **Agents UCU**.
 - **Offline** means MagicInput can’t reach the other computer. Make sure both computers are awake and on the same subnet. A VPN or guest network can prevent discovery. [Troubleshooting](docs/AI_SETUP.md#troubleshooting)
-- **Check for updates** compares your version with the latest GitHub release. Reminders are optional. You choose when to download and install.
+- **Check for updates** compares your version with the latest GitHub release, and **Update** installs it in one click. MagicInput checks once a day and shows a small notice when there's a new version. Turn that off, or turn on **Update on restart**, in the same place.
 
 [Display and keyboard settings](docs/USAGE.md) · [Command line](docs/USAGE.md#command-line) · [Setup with an AI assistant](docs/AI_SETUP.md)
 
@@ -86,7 +86,7 @@ Pairing and sharing work over local Wi-Fi or Ethernet, even when your internet i
 
 Spotlight cycles through Usagebar, Universal Computer Use and xAtlas. Use the dots to pick a project or the pause button to stop rotation. Click **×** to hide Spotlight until MagicInput restarts. Choose **Never show again** to keep it hidden across restarts. You can restore it under **Privacy**.
 
-Update checks contact GitHub on request or when enabled. Business subscriptions check for renewal with Bullfighter Studio. [Security policy](SECURITY.md) · [How the connection works](docs/ARCHITECTURE.md)
+Update checks contact GitHub once a day, unless you turn them off, and when you ask. Business subscriptions check for renewal with Bullfighter Studio. [Security policy](SECURITY.md) · [How the connection works](docs/ARCHITECTURE.md)
 
 ## Build from source
 

@@ -34,7 +34,7 @@ Each choice applies to the whole group on that computer. Two mice attached to th
 
 ## If the pointer gets stuck
 
-On the computer whose mouse or trackpad you’re using, press **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows. On the Mac, hold the shortcut for a second if a quick press doesn’t work. You can also shake the mouse or swipe the trackpad briskly from side to side, making five broad strokes. Both gestures work locally, even if the other computer stops responding. After an emergency return, crossing pauses for two seconds.
+On the computer whose mouse or trackpad you’re using, press **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows. On the Mac, hold the shortcut for a second if a quick press doesn’t work. If the connection to the other computer stalls, you can also shake the mouse or swipe the trackpad briskly from side to side, making five broad strokes. Otherwise shaking does nothing special, so you can wiggle the pointer to find it. Both ways back work locally. After an emergency return, crossing pauses for two seconds.
 
 If a Windows app confines the cursor to its window, repeated blocked moves can return control automatically. MagicInput leaves the app’s mouse restrictions in place.
 

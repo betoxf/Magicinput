@@ -379,6 +379,7 @@ impl Net {
                 let frame = read_frame(&mut stream)?;
                 let mut buf = vec![0u8; frame.len()];
                 let n = noise.lock().unwrap().read_message(&frame, &mut buf)?;
+                self.core.heard();
                 match decode_msg(&buf[..n])? {
                     Msg::Ping => {}
                     m => {

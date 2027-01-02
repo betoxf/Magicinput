@@ -163,6 +163,11 @@ fn run(mut cfg: Config) {
         let path = Config::path().with_file_name("magicinput.log");
         if let Ok(f) = std::fs::File::create(&path) {
             logger.target(env_logger::Target::Pipe(Box::new(f)));
+            logger.format(|out, r| {
+                use std::io::Write;
+                let t = license::now() % 86_400;
+                writeln!(out, "[{:02}:{:02}:{:02}Z {:<5}] {}", t / 3600, t / 60 % 60, t % 60, r.level(), r.args())
+            });
         }
     } else {
         logger.format_timestamp(None);
