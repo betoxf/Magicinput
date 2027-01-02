@@ -45,12 +45,14 @@ After the handshake both sides exchange `Hello` (name, OS, protocol version, scr
 | `ReturnInputs` | Stop lending inputs. Either computer can end pinning, and only the source can start it. |
 | `Layout` | The arrangement changed; the newest one wins. |
 | `Ping` | Keep-alive every second when idle; a silent link is dropped after 5 s. |
-| `Link` | Looking after both computers from either one: `About` (version and update progress), `Settings` (pause and the other shared settings, each with the time it changed; the newest wins), `Update` and `Restart`. |
+| `Link` | Looking after both computers from either one: `About` (version and update progress), `Settings` (pause and the other shared settings, each with the time it changed; the newest wins), `Update`, `Restart` and `Screenshot`. `Carry` opens a file connection. |
 | `Offer`, `Answer`, `Data`, `Received` | A file AirDropped to the Mac, on a connection of its own (opened with `Offer` instead of a hello, so a big file never holds up the pointer). The PC takes it if the Mac's user is working on the PC, or if the PC was used more recently; the Mac removes its copy after `Received`. Between two Macs files are only offered with `airdrop = "always"`, since each Mac receives AirDrop itself. |
 
 Pinning is an optional protocol 7 extension. The encrypted `Hello` carries a `pin1` suffix after the postcard value. Existing readers ignore trailing bytes. The new message variants follow all existing variants, and the service uses them only with a peer that advertised the extension.
 
 Copied pictures and files, and files dragged over the edge, use a file connection, too. It opens with `Link`'s `Carry` (what they're for, relative names and sizes) instead of a hello, and the contents follow as `Data` (`src/net/files.rs`). Names are cleaned on arrival and can't lead out of the folder. Everything is saved to a hidden folder first and moved into place at once. Copies are limited to 25 MB and refused while sharing is paused or the clipboard is off.
+
+`Link`'s `Screenshot` asks the controlled computer for one (`src/shot.rs`). It uses the system's own tools, saves the result to Downloads and sends it back as a `Carry`. The keys never reach the other computer.
 
 The service notices when files are held near the edge and tells the panel process, which draws the light and takes the drop (`src/ui/flight.rs`, `flight.html`). It sends the files itself; on the other side the service receives them and passes the progress to its panel. On Windows the panel runs as administrator, where Explorer can't drop files the usual way, so an almost invisible window takes them as `WM_DROPFILES`.
 

@@ -2,7 +2,7 @@
 //! screen and arriving on the other. The service tells this process when files come near the edge
 //! (`files_near_edge`) and when some arrive (`Panel`), over the panel's local port.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::*;
 use crate::net::files::{self, Batch};
@@ -13,10 +13,10 @@ const HTML: &str = include_str!("flight.html");
 /// every click through.
 const DEPTH: f64 = 460.0;
 /// The part that takes the files. Small, since it's in the way of whatever is at the edge.
-const ZONE: (f64, f64) = (96.0, 320.0);
-/// Pictures up to this size show themselves instead of a file icon.
-const MAX_THUMB: u64 = 8 << 20;
-/// The page is kept for the next drag for a while.
+const ZONE: (f64, f64) = (72.0, 260.0);
+/// Without a word from the service for this long, nobody is dragging anything there anymore.
+const FORGOTTEN: Duration = Duration::from_secs(5);
+/// The page stays ready while there's a computer to send files to, and a while longer.
 const KEEP: Duration = Duration::from_secs(600);
 
 /// The service's line to the panel process.
@@ -37,6 +37,12 @@ impl Panel {
     }
 }
 
+/// Any program can write to the local port. It may make the light come up, but what gets sent is
+/// only ever what someone dropped on our own window.
+pub fn from_service(message: &Value) -> bool {
+    matches!(message["t"].as_str(), Some("near" | "gone" | "arriving" | "progress" | "landed" | "lost" | "shot_soon" | "shot"))
+}
+
 /// Called by the service, on a thread of its own.
 pub fn files_near_edge(side: Side, at: (f64, f64), display: Rect) {
     tell_panel(&json!({ "t": "near", "side": side, "at": at, "display": display }));
@@ -44,6 +50,11 @@ pub fn files_near_edge(side: Side, at: (f64, f64), display: Rect) {
 
 pub fn files_gone() {
     tell_panel(&json!({ "t": "gone" }));
+}
+
+/// Someone just asked for a screenshot of the other computer.
+pub fn screenshot_soon() {
+    tell_panel(&json!({ "t": "shot_soon" }));
 }
 
 /// The pointer moves often, so the connection stays open.
@@ -77,6 +88,9 @@ pub struct Flight {
     used: std::time::Instant,
     /// Received files to show once they have landed.
     landed: Vec<PathBuf>,
+    /// Where the light was last, and which flight this is.
+    shone: Option<(Rect, Side)>,
+    flight: u64,
 }
 
 impl Flight {
@@ -90,6 +104,8 @@ impl Flight {
             doing: Doing::Nothing,
             used: std::time::Instant::now(),
             landed: Vec::new(),
+            shone: None,
+            flight: 0,
         }
     }
 
@@ -122,7 +138,7 @@ impl Flight {
                 let near = (1.0 - (away - ZONE.0 * 0.4).max(0.0) / crate::core::DRAG_REACH).clamp(0.0, 1.0);
                 let what = json!({ "side": side, "peer": peer, "middle": middle, "near": near, "reachable": reachable });
                 if self.doing == Doing::Nothing {
-                    self.shine(light, target, proxy);
+                    self.shine(light, side, target, proxy);
                     self.doing = Doing::Offering;
                     self.tell(format!("offer({what})"));
                 } else {
@@ -154,7 +170,16 @@ impl Flight {
                 }
             }
             "progress" if matches!(self.doing, Doing::Sending | Doing::Receiving) => self.tell(format!("progress({})", v["v"])),
-            "sent" if self.doing == Doing::Sending => self.tell(format!("sent({})", v["v"])),
+            "picture" if v["flight"] == self.flight => self.tell(format!("picture({})", v["v"])),
+            // The files dived into the light long ago. Only bad news is worth coming back for.
+            "sent" if v["flight"] == self.flight && self.doing == Doing::Sending => self.tell(format!("sent({})", v["v"])),
+            "sent" if v["v"] == false && self.doing == Doing::Nothing => {
+                let Some((place, side)) = self.shone else { return };
+                self.shine(place, side, target, proxy);
+                self.doing = Doing::Sending;
+                let middle = if matches!(side, Side::Left | Side::Right) { place.h } else { place.w } / platform::pointer_scale() * 0.46;
+                self.tell(format!("failed({})", json!({ "side": side, "peer": peer, "middle": middle, "name": v["name"], "count": v["count"] })));
+            }
             "arriving" if matches!(self.doing, Doing::Nothing | Doing::Offering) => {
                 let side = Side::deserialize(&v["side"]).unwrap_or(Side::Right);
                 let displays = platform::displays();
@@ -164,7 +189,7 @@ impl Flight {
                 let light = along_edge(side, *display, DEPTH * k);
                 let middle = if matches!(side, Side::Left | Side::Right) { light.h } else { light.w } / k * 0.46;
                 self.catcher = None;
-                self.shine(light, target, proxy);
+                self.shine(light, side, target, proxy);
                 self.doing = Doing::Receiving;
                 self.tell(format!("arrive({})", json!({ "side": side, "peer": peer, "middle": middle, "name": v["name"], "count": v["count"] })));
             }
@@ -173,9 +198,9 @@ impl Flight {
                 if self.doing != Doing::Receiving {
                     return reveal(&paths);
                 }
-                let file = describe(&paths);
+                self.tell(format!("landed({})", describe(&paths)));
+                self.show_picture(&paths, proxy);
                 self.landed = paths;
-                self.tell(format!("landed({file})"));
             }
             "lost" if self.doing == Doing::Receiving => self.tell("lost()".into()),
             _ => {}
@@ -201,11 +226,39 @@ impl Flight {
         true
     }
 
-    /// Now and then: let go of a page nobody has used for a while.
-    pub fn tick(&mut self) {
-        if self.window.is_some() && self.used.elapsed() > KEEP {
+    /// Every second. Loading the page and compiling the light take a moment, so that happens as
+    /// soon as there's another computer, not when the first files come near the edge.
+    pub fn tick(&mut self, connected: bool, target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>) {
+        if self.doing == Doing::Offering && self.used.elapsed() > FORGOTTEN {
+            self.catcher = None;
+            self.tell("withdraw()".into());
+        }
+        if connected {
+            self.prepare(target, proxy);
+            if self.doing == Doing::Nothing {
+                self.used = std::time::Instant::now();
+            }
+        } else if self.window.is_some() && self.used.elapsed() > KEEP {
             *self = Flight::new();
         }
+    }
+
+    fn prepare(&mut self, target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>) {
+        if self.window.is_none() {
+            self.ready = false;
+            self.window = open(target, proxy, HTML);
+        }
+    }
+
+    /// Make the small picture in the background. The file sets out as a plain one until it's there.
+    fn show_picture(&self, paths: &[PathBuf], proxy: &EventLoopProxy<UserEvent>) {
+        let [path] = paths else { return };
+        let (path, flight, p) = (path.clone(), self.flight, proxy.clone());
+        std::thread::spawn(move || {
+            if let Some(url) = shot::thumb(&path, 200) {
+                let _ = p.send_event(UserEvent::Files(json!({ "t": "picture", "flight": flight, "v": url })));
+            }
+        });
     }
 
     /// Files held or let go over the catcher (Mac).
@@ -238,11 +291,10 @@ impl Flight {
     }
 
     /// Lay the light's window along the edge.
-    fn shine(&mut self, place: Rect, target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>) {
-        if self.window.is_none() {
-            self.ready = false;
-            self.window = open(target, proxy);
-        }
+    fn shine(&mut self, place: Rect, side: Side, target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>) {
+        self.prepare(target, proxy);
+        self.shone = Some((place, side));
+        self.flight += 1;
         let Some((w, _)) = &self.window else { return };
         set_bounds(w, place);
         let _ = w.set_ignore_cursor_events(true);
@@ -252,7 +304,10 @@ impl Flight {
     fn send(&mut self, paths: Vec<PathBuf>, proxy: &EventLoopProxy<UserEvent>, st: &Option<status::Status>) {
         self.doing = Doing::Sending;
         self.catcher = None;
-        self.tell(format!("launch({})", describe(&paths)));
+        let file = describe(&paths);
+        self.tell(format!("launch({file})"));
+        self.show_picture(&paths, proxy);
+        let flight = self.flight;
         let address = st.as_ref().and_then(|s| s.peer_address.as_ref()?.parse().ok());
         let linked = st.as_ref().is_some_and(|s| s.about.is_some());
         let p = proxy.clone();
@@ -269,7 +324,7 @@ impl Flight {
             if let Err(e) = &sent {
                 eprintln!("send files: {e}");
             }
-            let _ = p.send_event(UserEvent::Files(json!({ "t": "sent", "v": sent.unwrap_or(false) })));
+            let _ = p.send_event(UserEvent::Files(json!({ "t": "sent", "flight": flight, "v": sent.unwrap_or(false), "name": file["name"], "count": file["count"] })));
         });
     }
 }
@@ -308,7 +363,7 @@ fn placed(side: Side, d: Rect, at: (f64, f64), size: (f64, f64), k: f64) -> Rect
     }
 }
 
-fn set_bounds(w: &Window, r: Rect) {
+pub fn set_bounds(w: &Window, r: Rect) {
     #[cfg(target_os = "macos")]
     {
         w.set_inner_size(LogicalSize::new(r.w, r.h));
@@ -345,11 +400,12 @@ fn bare_window(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>) -> Op
     builder.build(target).ok()
 }
 
-fn open(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>) -> Option<(Window, WebView)> {
+pub fn open(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>, html: &str) -> Option<(Window, WebView)> {
     let window = bare_window(target)?;
     let p = proxy.clone();
     let webview = WebViewBuilder::new()
-        .with_html(HTML)
+        .with_html(html)
+        .with_accept_first_mouse(true)
         .with_transparent(true)
         .with_focused(false)
         .with_ipc_handler(move |req| {
@@ -431,30 +487,25 @@ fn reveal(paths: &[PathBuf]) {
     }
 }
 
-/// How the files look on their way: a name, how many, and the picture if it's one.
+/// How the files look on their way: a name, and how many.
 fn describe(paths: &[PathBuf]) -> Value {
     let name = paths.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-    json!({ "name": name, "count": paths.len(), "thumb": if paths.len() == 1 { thumb(&paths[0]) } else { None } })
-}
-
-fn thumb(path: &Path) -> Option<String> {
-    use base64::Engine;
-    let kind = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" => "png",
-        "jpg" | "jpeg" => "jpeg",
-        "gif" => "gif",
-        "webp" => "webp",
-        _ => return None,
-    };
-    if std::fs::metadata(path).ok()?.len() > MAX_THUMB {
-        return None;
-    }
-    Some(format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(std::fs::read(path).ok()?)))
+    json!({ "name": name, "count": paths.len() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_program_cannot_send_files_through_the_local_port() {
+        for ours in ["near", "gone", "arriving", "landed"] {
+            assert!(from_service(&json!({ "t": ours })));
+        }
+        for not in ["dropped", "sent", "over", "withdraw", ""] {
+            assert!(!from_service(&json!({ "t": not, "paths": ["/etc/hosts"] })));
+        }
+    }
 
     #[test]
     fn the_light_runs_along_the_edge_and_the_zone_follows_the_pointer() {
@@ -464,10 +515,10 @@ mod tests {
         assert_eq!(distance(Side::Right, d, (1790.0, 100.0)), 10.0);
         assert_eq!(distance(Side::Top, d, (1790.0, -260.0)), 0.0);
         let right = placed(Side::Right, d, (1790.0, 100.0), ZONE, 1.0);
-        assert_eq!((right.right(), right.y, right.w, right.h), (1800.0, -60.0, 96.0, 320.0));
+        assert_eq!((right.right(), right.y, right.w, right.h), (1800.0, -30.0, 72.0, 260.0));
         let corner = placed(Side::Left, d, (1001.0, 399.0), ZONE, 1.0);
         assert_eq!((corner.x, corner.bottom()), (1000.0, 400.0));
         let scaled = placed(Side::Bottom, d, (1400.0, 399.0), ZONE, 1.5);
-        assert_eq!((scaled.w, scaled.h, scaled.x, scaled.bottom()), (480.0, 144.0, 1160.0, 400.0));
+        assert_eq!((scaled.w, scaled.h, scaled.x, scaled.bottom()), (390.0, 108.0, 1205.0, 400.0));
     }
 }

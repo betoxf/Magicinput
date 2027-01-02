@@ -51,14 +51,15 @@ pub mod clipboard {
         (before == after && Some(after) != last).then_some((after, clip))
     }
 
-    fn encode(image: arboard::ImageData) -> Option<Vec<u8>> {
+    pub fn encode(image: arboard::ImageData) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         let mut png = png::Encoder::new(&mut out, image.width as u32, image.height as u32);
         png.set_color(png::ColorType::Rgba);
         png.set_depth(png::BitDepth::Eight);
         png.set_compression(png::Compression::Fast);
         png.write_header().ok()?.write_image_data(&image.bytes).ok()?;
-        (out.len() as u64 <= MAX_COPY).then_some(out)
+        // Empty if it's too big to bring along.
+        Some(if out.len() as u64 <= MAX_COPY { out } else { Vec::new() })
     }
 
     fn decode(bytes: &[u8]) -> Option<arboard::ImageData<'static>> {
@@ -445,6 +446,40 @@ pub fn dragging_files() -> bool {
         let n = GetClassNameW(info.hwndCapture, class.as_mut_ptr(), class.len() as i32);
         String::from_utf16_lossy(&class[..n.max(0) as usize]) == "CLIPBRDWNDCLASS"
     }
+}
+
+/// The screen the pointer is on, as a PNG.
+pub fn picture_of_screen() -> Option<Vec<u8>> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    let (x, y) = cursor_position();
+    let screens = displays();
+    let d = screens.iter().find(|d| d.contains(x, y)).or(screens.first())?;
+    let (w, h) = (d.w as i32, d.h as i32);
+    let mut bytes = vec![0u8; w as usize * h as usize * 4];
+    let copied = unsafe {
+        let screen = GetDC(null_mut());
+        let memory = CreateCompatibleDC(screen);
+        let bitmap = CreateCompatibleBitmap(screen, w, h);
+        let before = SelectObject(memory, bitmap);
+        let drawn = BitBlt(memory, 0, 0, w, h, screen, d.x as i32, d.y as i32, SRCCOPY | CAPTUREBLT);
+        SelectObject(memory, before);
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h; // from the top
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        let lines = GetDIBits(memory, bitmap, 0, h as u32, bytes.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        ReleaseDC(null_mut(), screen);
+        drawn != 0 && lines == h
+    };
+    for p in bytes.chunks_exact_mut(4) {
+        p.swap(0, 2);
+        p[3] = 255;
+    }
+    if copied { clipboard::encode(arboard::ImageData { width: w as usize, height: h as usize, bytes: bytes.into() }) } else { None }
 }
 
 /// Names are in one piece here already (see the Mac's).

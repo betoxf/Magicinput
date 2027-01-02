@@ -22,6 +22,7 @@ use crate::platform;
 mod platform;
 use crate::platform::Clip;
 use crate::proto::{About, Button, Inputs, Link, Msg, Os, Setting, Side};
+use crate::shot;
 use crate::update::{self, Progress};
 
 mod pinning;
@@ -81,6 +82,41 @@ impl EdgePush {
         outward > 0.0 && self.distance >= gap
     }
 }
+
+/// Where the left button is held, for `WATCHER`.
+enum Held {
+    At(Side, (f64, f64), Rect),
+    Gone,
+}
+
+/// Finds out whether files are being dragged near the edge and tells the panel. Asking the system
+/// takes too long for the input thread.
+static WATCHER: std::sync::LazyLock<Sender<Held>> = std::sync::LazyLock::new(|| {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    std::thread::spawn(move || {
+        let mut files = false;
+        while let Ok(first) = rx.recv() {
+            // Only the latest position matters.
+            match rx.try_iter().last().unwrap_or(first) {
+                Held::At(side, at, display) => {
+                    files = files || platform::dragging_files();
+                    if files {
+                        crate::ui::files_near_edge(side, at, display);
+                    } else {
+                        // Selecting text, or a scroll bar: look again in a moment.
+                        std::thread::sleep(Duration::from_millis(120));
+                    }
+                }
+                Held::Gone => {
+                    if std::mem::take(&mut files) {
+                        crate::ui::files_gone();
+                    }
+                }
+            }
+        }
+    });
+    tx
+});
 
 /// Split a movement into how far it goes out through `side` and how far along it.
 fn across(side: Side, dx: f64, dy: f64) -> (f64, f64) {
@@ -351,6 +387,21 @@ impl Core {
             }
             if !down && st.local_keys.remove(&hid) {
                 return false;
+            }
+            // This computer's screenshot keys take one of the other computer while it's controlled.
+            if forward
+                && down
+                && st.about.is_some()
+                && let Some(shot) = shot::shortcut(hid, &st.forwarded_keys, cfg!(target_os = "macos"))
+            {
+                let held: Vec<u16> = st.forwarded_keys.iter().copied().collect();
+                self.release_forwarded(&mut st);
+                // Their way up is nobody's business anymore.
+                st.pins.released_keys.extend(held);
+                st.pins.released_keys.insert(hid);
+                st.send(Msg::Link(Link::Screenshot(shot)));
+                std::thread::spawn(crate::ui::screenshot_soon);
+                return true;
             }
             if forward {
                 if down {
@@ -781,6 +832,11 @@ impl Core {
                 }
             }
             Msg::Link(Link::Carry(_)) => {} // only on a file connection
+            Msg::Link(Link::Screenshot(shot)) => {
+                if !self.paused() {
+                    shot::take(shot);
+                }
+            }
             Msg::Link(link @ (Link::Update | Link::Restart)) => {
                 info!("The other computer asked for an update");
                 update::spawn(link == Link::Restart);
@@ -1159,7 +1215,11 @@ impl Core {
         write: impl FnOnce(&Clip, &dyn Fn() -> bool) -> Option<u64>,
     ) {
         let current = || self.st.lock().unwrap().clipboard_generation == generation;
-        let fits = |clip: &Clip| !matches!(clip, Clip::Text(t) if t.is_empty() || t.len() > MAX_CLIPBOARD);
+        let fits = |clip: &Clip| !match clip {
+            Clip::Text(t) => t.is_empty() || t.len() > MAX_CLIPBOARD,
+            Clip::Picture(png) => png.is_empty(), // too big
+            Clip::Files(paths) => paths.is_empty(),
+        };
         if let Some(clip) = incoming {
             let _io = self.clipboard_io.lock().unwrap();
             if !current() || !fits(&clip) {
@@ -1188,10 +1248,14 @@ impl Core {
             };
             let Some((revision, clip)) = read_after_copy(sample, current, std::thread::sleep, cfg!(windows)) else { return };
             let mut st = self.st.lock().unwrap();
-            if st.clipboard_generation != generation || !fits(&clip) {
+            if st.clipboard_generation != generation {
                 return;
             }
+            // Also if it stays here: no need to look at it again with every crossing.
             st.last_clipboard = Some(revision);
+            if !fits(&clip) {
+                return;
+            }
             match clip {
                 Clip::Text(text) => st.send(Msg::Clipboard { text }),
                 // Too big for the connection that carries the pointer. An older version
@@ -1246,14 +1310,10 @@ impl Core {
         let near = sides.iter().find_map(|&s| Some((s, geom::near_edge(&st.displays, x, y, s, reach * k)?)).filter(|_| touches(s)));
         match near {
             // The drag itself starts a few points after the press, so look again now and then.
-            Some((side, display)) if st.drag_looked.elapsed() > Duration::from_millis(40) => {
+            Some((side, display)) if st.drag_looked.elapsed() > Duration::from_millis(14) => {
                 st.drag_near = true;
                 st.drag_looked = Instant::now();
-                std::thread::spawn(move || {
-                    if platform::dragging_files() {
-                        crate::ui::files_near_edge(side, (x, y), display);
-                    }
-                });
+                let _ = WATCHER.send(Held::At(side, (x, y), display));
             }
             None if st.drag_near => self.let_go(st),
             _ => {}
@@ -1263,7 +1323,7 @@ impl Core {
     /// The button is up again, or the pointer is away from the edge.
     fn let_go(&self, st: &mut State) {
         if std::mem::take(&mut st.drag_near) {
-            std::thread::spawn(crate::ui::files_gone);
+            let _ = WATCHER.send(Held::Gone);
         }
     }
 }
@@ -1450,6 +1510,36 @@ mod tests {
         }
         assert!(!core.status().controlled);
         assert!(matches!(rx.try_recv(), Ok(Msg::Leave { .. })));
+    }
+
+    #[test]
+    fn screenshot_keys_take_one_of_the_controlled_computer() {
+        if !cfg!(target_os = "macos") {
+            return; // the same with other keys
+        }
+        let (core, rx) = forwarding();
+        let key = |hid, down| core.on_local_input(LocalEvent::Key { hid, down });
+        // An older version gets the keys, as before.
+        for (hid, down) in [(0xE3, true), (0xE1, true), (0x21, true), (0x21, false), (0xE1, false), (0xE3, false)] {
+            assert!(key(hid, down));
+        }
+        assert!(rx.try_iter().all(|m| matches!(m, Msg::Key { .. })));
+
+        core.on_remote(Msg::Link(Link::About(About { version: "9.9.9".into(), update: None })));
+        for hid in [0xE3, 0xE1, 0x21] {
+            assert!(key(hid, true));
+        }
+        let sent: Vec<Msg> = rx.try_iter().collect();
+        assert_eq!(sent.last(), Some(&Msg::Link(Link::Screenshot(shot::Shot::Area))));
+        let held = |hid| sent.iter().filter(|m| matches!(m, Msg::Key { hid: h, down: true } if *h == hid)).count()
+            - sent.iter().filter(|m| matches!(m, Msg::Key { hid: h, down: false } if *h == hid)).count();
+        assert_eq!((held(0xE3), held(0xE1), held(0x21)), (0, 0, 0), "nothing stays held there");
+        for (hid, down) in [(0x21, true), (0x21, false), (0xE1, false), (0xE3, false)] {
+            assert!(key(hid, down), "and nothing of it ends up here");
+        }
+        assert!(rx.is_empty());
+        assert!(key(4, true));
+        assert_eq!(rx.try_recv(), Ok(Msg::Key { hid: 4, down: true }));
     }
 
     #[test]

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Layout;
 use crate::geom::Rect;
+use crate::shot::Shot;
 use crate::update::Progress;
 
 pub const PROTOCOL_VERSION: u32 = 7;
@@ -113,6 +114,8 @@ pub enum Link {
     Restart,
     /// Opens a file connection, instead of a hello. The files follow as `Data`, one after another.
     Carry(Carry),
+    /// Take a screenshot there, and send it here.
+    Screenshot(Shot),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -129,6 +132,8 @@ pub enum Purpose {
     /// Copied: they go onto the clipboard.
     CopiedFiles,
     CopiedPicture,
+    /// Kept with the receiver's own screenshots and shown in the corner.
+    Screenshot,
 }
 
 /// Scroll amounts use the Windows convention: 120 units = one wheel notch,

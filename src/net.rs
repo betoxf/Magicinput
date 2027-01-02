@@ -870,7 +870,7 @@ fn safe_name(name: &str) -> String {
 }
 
 /// `dir/name`, or `dir/name (2).ext` and so on if that's taken.
-fn free_path(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn free_path(dir: &Path, name: &str) -> PathBuf {
     let mut path = dir.join(name);
     let mut n = 2;
     while path.exists() {

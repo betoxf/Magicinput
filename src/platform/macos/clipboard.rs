@@ -94,7 +94,8 @@ impl<'a> LocalCopy<'a> {
             let picture = NSBitmapImageRep::imageRepWithData(&tiff)?;
             unsafe { picture.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }
         })?;
-        (png.len() as u64 <= MAX_COPY).then(|| png.to_vec())
+        // Empty if it's too big to bring along.
+        Some(if png.len() as u64 <= MAX_COPY { png.to_vec() } else { Vec::new() })
     }
 
     fn text(&self) -> Option<String> {

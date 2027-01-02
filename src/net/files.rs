@@ -146,7 +146,7 @@ pub(super) fn receive(stream: &mut TcpStream, noise: &mut TransportState, carry:
     stream.set_read_timeout(Some(FILE_TIMEOUT))?;
     stream.set_write_timeout(Some(FILE_TIMEOUT))?;
     let size: u64 = carry.files.iter().map(|f| f.1).sum();
-    let copied = carry.purpose != Purpose::Drop;
+    let copied = matches!(carry.purpose, Purpose::CopiedFiles | Purpose::CopiedPicture);
     let accept = !core.paused() && carry.files.len() <= MAX_FILES && (!copied || (core.shares_clipboard() && size <= MAX_COPY));
     write_msg(stream, noise, &Msg::Answer { accept })?;
     if !accept {
@@ -163,8 +163,15 @@ pub(super) fn receive(stream: &mut TcpStream, noise: &mut TransportState, carry:
         core.clip_arrived(&clip, before);
         return Ok(());
     }
-    let dir = directories::UserDirs::new().and_then(|d| d.download_dir().map(Path::to_path_buf)).ok_or("no Downloads folder")?;
     let mut panel = Panel::connect();
+    if carry.purpose == Purpose::Screenshot {
+        let dir = crate::shot::own_folder();
+        std::fs::create_dir_all(&dir)?;
+        let paths = save(stream, noise, &carry.files, &dir, &mut |_| {})?;
+        panel.say(&serde_json::json!({ "t": "shot", "path": paths.first() }));
+        return Ok(());
+    }
+    let dir = directories::UserDirs::new().and_then(|d| d.download_dir().map(Path::to_path_buf)).ok_or("no Downloads folder")?;
     let names: Vec<&str> = carry.files.iter().map(|f| f.0.split('/').next().unwrap_or_default()).collect();
     panel.say(&serde_json::json!({ "t": "arriving", "name": names.first(), "count": names.iter().collect::<HashSet<_>>().len(), "side": core.peer_side() }));
     let saved = save(stream, noise, &carry.files, &dir, &mut |p| {
@@ -252,6 +259,12 @@ impl Net {
         // A fixed address can name a port, too.
         let fixed = || cfg.peer_addr.as_ref()?.rsplit_once(':')?.1.parse().ok();
         Some(SocketAddr::new(a.stream.peer_addr().ok()?.ip(), found.or_else(fixed).unwrap_or(cfg.port)))
+    }
+
+    pub fn send_files(&self, purpose: Purpose, paths: &[PathBuf]) -> Res<bool> {
+        let addr = self.peer_address().ok_or("not connected")?;
+        let code = self.cfg.read().unwrap().code.clone();
+        send(addr, &code, purpose, Batch::of_files(paths, None)?, true, &mut |_| {})
     }
 
     /// Bring a copied picture or copied files along to the other computer's clipboard.

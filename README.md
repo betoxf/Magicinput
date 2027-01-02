@@ -4,7 +4,7 @@
     <img src="assets/brand/magicinput-logo.png" alt="MagicInput — one keyboard and mouse for two computers" width="530">
   </picture>
 
-  Move your pointer between **two Macs** or **a Mac and a Windows PC**. Your keyboard and copied text follow.
+  Move your pointer between **two Macs** or **a Mac and a Windows PC**. Your keyboard and whatever you copy follow.
 
   **No account or internet connection required.** Sharing stays on your local network.
 
@@ -74,6 +74,7 @@ Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + 
 - **[Universal Clipboard](docs/USAGE.md#copying-from-an-iphone-or-ipad)** stays available for iPhone and iPad pastes. MagicInput leaves items marked as remote on the Mac clipboard alone.
 - **Displays** includes Sidecar iPads. Private UCU desktops stay outside the pointer path. **Show agents** lists them separately under **Agents UCU**.
 - **Offline** means MagicInput can’t reach the other computer. Make sure both computers are awake and on the same subnet. A VPN or guest network can prevent discovery. [Troubleshooting](docs/AI_SETUP.md#troubleshooting)
+- **Drag files to the edge** and they fly to the other computer's Downloads. Copied pictures, screenshots and files come along like text, up to 25 MB.
 - **Pause** at the top of the panel stops sharing on both computers, and either one resumes it. Clipboard, shortcut and update settings also stay the same on both.
 - **Update both** downloads a new version on both computers while you keep working, and **Restart both** switches them over. MagicInput checks once a day and shows a small notice when there's one. Turn that off, or turn on **Update on restart**, under **Check for updates**.
 
@@ -87,7 +88,7 @@ Pairing and sharing work over local Wi-Fi or Ethernet, even when your internet i
 
 Spotlight cycles through Usagebar, Universal Computer Use and xAtlas. Use the dots to pick a project or the pause button to stop rotation. Click **×** to hide Spotlight until MagicInput restarts. Choose **Never show again** to keep it hidden across restarts. You can restore it under **Privacy**.
 
-Update checks contact GitHub once a day, unless you turn them off, and when you ask. Business subscriptions check for renewal with Bullfighter Studio. [Security policy](SECURITY.md) · [How the connection works](docs/ARCHITECTURE.md)
+Update checks contact GitHub once a day, unless you turn them off, and when you ask. A note under **Report a problem** goes to Bullfighter Studio when you send it. Business subscriptions check for renewal with Bullfighter Studio. [Security policy](SECURITY.md) · [How the connection works](docs/ARCHITECTURE.md)
 
 ## Build from source
 

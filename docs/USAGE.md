@@ -12,7 +12,7 @@
 - **Auto** lets you cross by pushing past the left or right edge. Drag the other computer to pin it above, below or beside your screens. The pointer then crosses only where the screens touch.
 - **Crossing** is instant, with a small gap between the screens: just touching the edge or sliding along it keeps you where you are. Update both computers to get this in both directions.
 - **Sidecar** adds an iPad as a display of your Mac. Drag it to line it up with your other screens. The iPad needs no separate app.
-- **Clipboard** shares copied text. The two sliders adjust incoming pointer and scrolling speed on this computer.
+- **Clipboard** shares copied text, pictures and files. The two sliders adjust incoming pointer and scrolling speed on this computer.
 - **Menu bar** or **Tray icon** keeps the panel handy. Reopen MagicInput from Applications or the Start menu if you hide the icon.
 - To stop sharing on this computer, right-click the icon and choose **Quit MagicInput** on Mac or **Exit MagicInput** on Windows. Reopen the app to resume. Quitting preserves your pairing and start-at-login setting.
 
@@ -34,11 +34,25 @@ Each choice applies to the whole group on that computer. Two mice attached to th
 
 ## Move files, pictures and screenshots
 
-**Drag** files or folders towards the edge where the other computer is. Light comes up at the edge as you get closer. Let go at the edge, and they land in the other computer's Downloads folder, which opens with the first one selected. This also works for files on the computer you're controlling. The MagicInput icon has to be on for it.
+**Drag** files or folders towards the edge where the other computer is. Light comes up at the edge as you get closer. Let go at the edge, and they land in the other computer's Downloads folder, which opens with the first one selected. This also works for files on the computer you're controlling. The MagicInput icon has to be on for it. Only files let go right at the edge, next to the light, are sent.
 
 **Copy** a screenshot, a picture or files on one computer, move the pointer to the other one and paste. Together they can be up to 25 MB. Pictures paste into apps, files into Finder or Explorer. The **Clipboard** button turns this off along with copied text.
 
 The first time, macOS may ask whether MagicInput can use files in your Desktop, Documents or Downloads folder. Both computers need this version. An older one still takes dragged files, one by one.
+
+## Screenshots of the other computer
+
+While your keyboard is on the other computer, its usual screenshot keys work on that one:
+
+| | Mac keyboard | PC keyboard |
+| --- | --- | --- |
+| The whole screen | ⌘⇧3 | PrtSc |
+| An area | ⌘⇧4 | Win+Shift+S |
+| Record the screen | ⌘⇧5 | Win+Shift+R |
+
+The other computer uses its own tool, so choose the area or start the recording there. The result is saved in its Downloads folder and comes here, too: with your own screenshots, and for a few seconds in the corner. Click the picture to open it, or push it aside. Press Esc to cancel.
+
+Recording needs Windows 11. On a Mac, the picture arrives faster if MagicInput is allowed under **Privacy & Security → Screen & System Audio Recording**; without it, the Mac's own screenshot arrives once its thumbnail is gone. Both computers need this version.
 
 ## Pause, update and restart both computers
 

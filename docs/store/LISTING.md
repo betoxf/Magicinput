@@ -28,7 +28,7 @@ Push the pointer off the edge of your screen and it keeps going on the other com
 • Mac shortcuts on the PC: ⌘ and Ctrl swap automatically, so ⌘C copies on Windows.
 • Smooth over Wi-Fi: late pointer updates are replayed as a quick glide instead of a jump.
 • Finds your other computer on your network by itself, pairs with a short code, and encrypts everything end to end.
-• Private: no account, no cloud, no telemetry. It only talks to your own computers on your local network.
+• Private: no account, no cloud, no telemetry. Your input, clipboard and files go only between your own computers, on your local network.
 • Free for personal use, with every feature. The source code is public, so anyone can audit it.
 
 Free for personal use. Businesses need a license from bullfighterstudio.com/magicinput.

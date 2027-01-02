@@ -158,12 +158,12 @@
   };
 
   // Soft enough not to need every pixel of a Retina screen.
-  const sharp = () => Math.min(devicePixelRatio || 1, 1.5);
+  const sharp = () => Math.min(devicePixelRatio || 1, 1.25);
   function draw(t) {
     const dt = Math.min(.05, (t - last) / 1000), k = sharp(); last = t; clock += dt * (calm ? .25 : 1);
     if (W !== innerWidth || H !== innerHeight) { W = innerWidth; H = innerHeight; canvas.width = W * k; canvas.height = H * k; }
     const ease = (n, speed) => now[n] += (want[n] - now[n]) * (1 - Math.exp(-dt * speed));
-    ease('power', want.power > now.power ? 5.5 : 7); ease('middle', 12); ease('progress', 14);
+    ease('power', want.power > now.power ? 8 : 7); ease('middle', 20); ease('progress', 14);
     now.flash *= Math.exp(-dt * 3.2);
     if (now.rainbow > 0) now.rainbow = now.rainbow >= 1 ? 0 : Math.min(1, now.rainbow + dt * .85);
     if (paint) paint(k); else glow(k);
@@ -176,6 +176,7 @@
   function begin(s) {
     run++;
     way = { left: [-1, 0], right: [1, 0], top: [0, -1], bottom: [0, 1] }[s.side] || [1, 0];
+    receiving = false;
     now.middle = want.middle = s.middle; now.progress = want.progress = now.lost = now.rainbow = 0;
     for (const el of [$('card'), $('folder')]) { el.getAnimations().forEach(a => a.cancel()); el.style.opacity = 0; }
     $('label').classList.remove('on');
@@ -191,12 +192,22 @@
   function say(what, who = '') { $('what').textContent = what; $('who').textContent = who; place(); $('label').classList.add('on'); }
   function dress(f) {
     const ext = (/\.([a-z0-9]{1,5})$/i.exec(f.name || '') || [, ''])[1].toUpperCase();
-    $('paper').className = 'paper ' + (f.thumb ? 'picture' : 'fold');
-    $('paper').style.backgroundImage = f.thumb ? `url("${f.thumb}")` : '';
-    $('paper').textContent = f.thumb ? '' : ext || (f.count > 1 ? '' : 'FILE');
+    $('paper').className = 'paper fold';
+    $('paper').style.backgroundImage = '';
+    $('paper').textContent = ext || (f.count > 1 ? '' : 'FILE');
+    pictured = new Promise(r => gotPicture = r);
     $('card').classList.toggle('many', f.count > 1);
     $('count').textContent = f.count > 1 ? f.count : '';
   }
+  // The small picture is made in the background and takes its place whenever it's ready.
+  let pictured = Promise.resolve(), gotPicture = () => {};
+  window.picture = async url => {
+    const mine = run, i = new Image(); i.src = url;
+    await i.decode().catch(() => {});
+    if (mine !== run || !i.naturalWidth) return;
+    $('paper').className = 'paper picture'; $('paper').textContent = ''; $('paper').style.backgroundImage = `url("${url}")`;
+    gotPicture();
+  };
   const pose = ([x, y], scale = 1, turn = 0, sx = 1) => `translate(${x}px,${y}px) rotate(${turn}deg) scale(${scale * sx},${scale / sx})`;
   const fly = (el, frames, ms, easing = 'linear') => { el.style.opacity = 1; return el.animate(frames, { duration: calm ? 1 : ms, easing, fill: 'forwards' }).finished.catch(() => {}); };
   const gone = el => { el.style.opacity = 0; el.getAnimations().forEach(a => a.cancel()); };
@@ -206,7 +217,8 @@
     if (mine !== run) return;
     $('label').classList.remove('on'); want.power = 0;
     for (const el of [$('card'), $('folder')]) if (+getComputedStyle(el).opacity) el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, fill: 'forwards' });
-    await wait(700);
+    // Not before the last of the light is gone.
+    for (let i = 0; i < 40 && !idle && mine === run; i++) await wait(40);
     if (mine === run) send(message);
   }
 
@@ -219,38 +231,48 @@
   };
   window.over = on => { if (on && now.flash < .25) now.flash = .25; };
   window.withdraw = () => finish(0, 'flight_over');
-  window.launch = f => flying = depart(f);
+  // It never waits for the network: the files dive in, and the rest happens in the background.
+  let result = null;
+  window.launch = f => { result = null; flying = depart(f); };
   async function depart(f) {
     const mine = ++run, turn = way[0] * 12 || 8;
-    wake(); dress(f); want.power = 1; want.progress = .02;
-    say('Sending' + (f.count > 1 ? ' ' + f.count + ' items' : '…'), f.count > 1 ? '' : f.name);
+    wake(); dress(f); want.power = 1;
+    say(f.count > 1 ? f.count + ' items' : f.name, 'to ' + peer);
     await fly($('card'), [
       { transform: pose(at(f.off || 60, f.down || 0), .9), offset: 0, easing: 'cubic-bezier(.3,0,.3,1)' },
       { transform: pose(at(96, -20), 1.1, -turn), offset: .45, easing: 'cubic-bezier(.7,0,.9,.5)' },
       { transform: pose(at(34, -4), .7, turn * .6, way[0] ? 1.3 : .77), offset: .84, opacity: 1 },
       { transform: pose(at(0), .1, turn), offset: 1, opacity: 0 },
     ], 720);
-    gone($('card'));
-    if (mine === run) { now.flash = 1; now.rainbow = .01; }
+    if (mine !== run) return;
+    gone($('card')); now.flash = 1; now.rainbow = .01;
+    if (result === false) return bounce();
+    say(result ? 'Sent ✓' : 'On its way', 'to ' + peer);
+    finish(1000, 'flight_over');
   }
-  window.progress = p => { want.progress = Math.max(.02, p); };
-  window.sent = async ok => {
-    await flying;
-    want.progress = 1; now.lost = ok ? 0 : 1;
-    say(ok ? 'Sent ✓' : 'Couldn’t send it', ok ? 'to ' + peer : 'Check the connection');
-    // It comes back out.
-    if (!ok) fly($('card'), [
+  window.progress = p => { if (receiving) want.progress = Math.max(.02, p); };
+  window.sent = ok => {
+    result = ok;
+    if (ok && $('what').textContent === 'On its way') $('what').textContent = 'Sent ✓';
+    if (!ok && !$('card').getAnimations().length) bounce();
+  };
+  // Much later, the light comes back with it.
+  window.failed = s => { begin(s); peer = s.peer; dress(s); want.power = .8; bounce(); };
+  function bounce() {
+    run++; now.lost = 1; want.power = .8; wake();
+    say('Couldn’t send it', 'Check the connection');
+    fly($('card'), [
       { transform: pose(at(0), .1, way[0] * 24), offset: 0, easing: 'cubic-bezier(.1,.7,.3,1)' },
       { transform: pose(at(104, -14), 1, -way[0] * 8), offset: .6, easing: 'ease-in-out' },
       { transform: pose(at(94, -8), 1, 0), offset: 1 },
     ], 560);
-    finish(ok ? 1000 : 2600, 'flight_over');
-  };
+    finish(2600, 'flight_over');
+  }
 
   // ---- This computer receives: the light comes first, then what it brings.
-  let arrived = 0, landing = null;
+  let arrived = 0, landing = null, receiving = false;
   window.arrive = async f => {
-    const mine = begin(f); peer = f.peer; arrived = performance.now(); dress(f); want.power = .95; want.progress = .02;
+    const mine = begin(f); receiving = true; peer = f.peer; arrived = performance.now(); dress(f); want.power = .95;
     await wait(520);
     if (mine !== run) return;
     now.flash = .9; now.rainbow = .01;
@@ -269,12 +291,12 @@
     await wait(Math.max(0, 1750 - (performance.now() - arrived)));
     await landing;
     if (mine !== run) return;
-    dress(f);
+    await Promise.race([pictured, wait(f.count > 1 ? 0 : 220)]);
     say(f.count > 1 ? f.count + ' items saved' : 'Saved', 'in Downloads');
     const spot = at(152, 46);
     wordsAt = 132;
     fly($('folder'), [{ transform: pose([spot[0], spot[1] + 44], .6), opacity: 0 }, { transform: pose(spot), opacity: 1 }], 300, 'cubic-bezier(.2,.9,.3,1.25)');
-    await wait(f.thumb ? 480 : 280);
+    await wait(420);
     await fly($('card'), [
       { transform: pose(at(152, -26)), offset: 0, easing: 'cubic-bezier(.3,0,.6,1)' },
       { transform: pose(at(152, -44), 1.05), offset: .35, easing: 'cubic-bezier(.6,0,.9,.5)' },
@@ -284,9 +306,11 @@
     $('folder').animate([{ transform: pose(spot) }, { transform: pose(spot, 1.04, 0, 1.12) }, { transform: pose(spot, 1, 0, .95) }, { transform: pose(spot) }], { duration: 340 });
     send('flight_landed');
     await finish(800, 'flight_over');
-    wordsAt = 104;
+    wordsAt = 104; receiving = false;
   };
-  window.lost = async () => { await landing; gone($('card')); now.lost = 1; say('It didn’t make it across', 'from ' + peer); finish(2600, 'flight_over'); };
+  window.lost = async () => { receiving = false; await landing; gone($('card')); now.lost = 1; say('It didn’t make it across', 'from ' + peer); finish(2600, 'flight_over'); };
+  // Compile the light before anyone needs it.
+  if (paint) { W = canvas.width = 8; H = canvas.height = 8; paint(1); gl.finish(); W = H = 0; }
   send('flight_ready');
 </script>
 </body>

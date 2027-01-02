@@ -10,7 +10,8 @@ use std::process::Command;
 use std::time::Duration;
 
 mod flight;
-pub use flight::{Panel, files_gone, files_near_edge};
+mod shot;
+pub use flight::{Panel, files_gone, files_near_edge, screenshot_soon};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -188,8 +189,8 @@ pub fn run(background: bool) {
                             "show" => UserEvent::Show,
                             "exit" => std::process::exit(0),
                             line => match serde_json::from_str(line) {
-                                Ok(v) => UserEvent::Files(v),
-                                Err(_) => return,
+                                Ok(v) if flight::from_service(&v) => UserEvent::Files(v),
+                                _ => return,
                             },
                         };
                         let _ = p.send_event(event);
@@ -276,6 +277,7 @@ pub fn run(background: bool) {
     let mut look_at = started + Duration::from_secs(if at_start { 10 } else { 60 });
     let mut st = status::read();
     let mut flight = flight::Flight::new();
+    let mut corner = shot::Corner::new();
     // Open the panel at the report form.
     let mut reporting = false;
 
@@ -340,7 +342,11 @@ pub fn run(background: bool) {
                 _ => {}
             },
             Event::UserEvent(UserEvent::LoginChanged) => login = service::installed(),
-            Event::UserEvent(UserEvent::Files(v)) => flight.hear(&v, target, &proxy, &st),
+            Event::UserEvent(UserEvent::Files(v)) => {
+                if !corner.hear(&v, target, &proxy) {
+                    flight.hear(&v, target, &proxy, &st);
+                }
+            }
             Event::UserEvent(UserEvent::NoteSent(ok)) => {
                 if let Some((_, wv)) = &win {
                     let _ = wv.evaluate_script(&format!("noteSent({ok})"));
@@ -375,8 +381,8 @@ pub fn run(background: bool) {
                 if check == Release::Updated && started.elapsed() > Duration::from_secs(10) {
                     check = Release::Idle;
                 }
-                flight.tick();
                 st = status::read();
+                flight.tick(st.as_ref().is_some_and(|s| s.peer.is_some()), target, &proxy);
                 quit_failed &= st.is_some();
                 if let Some(t) = &tray {
                     t.off.set_enabled(login);
@@ -396,7 +402,8 @@ pub fn run(background: bool) {
             Event::UserEvent(UserEvent::Ipc(msg)) => {
                 let Ok(m) = serde_json::from_str::<Value>(&msg) else { return };
                 let v = &m["v"];
-                if flight.answer(m["t"].as_str().unwrap_or("")) {
+                let t = m["t"].as_str().unwrap_or("");
+                if flight.answer(t) || corner.answer(t, v) {
                     return;
                 }
                 match m["t"].as_str().unwrap_or("") {
@@ -630,7 +637,7 @@ pub fn run(background: bool) {
             said = say;
         }
         // Nothing on screen and no icon: nothing left to do.
-        if win.is_none() && tray.is_none() && notice.is_none() && !flight.active() {
+        if win.is_none() && tray.is_none() && notice.is_none() && !flight.active() && !corner.active() {
             *flow = ControlFlow::Exit;
         }
     });

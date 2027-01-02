@@ -13,6 +13,7 @@ mod platform;
 mod proto;
 mod report;
 mod service;
+mod shot;
 mod status;
 pub mod ui;
 mod update;

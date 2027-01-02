@@ -97,6 +97,7 @@ unsafe extern "C" {
     fn CGPreflightListenEventAccess() -> bool;
     fn CGRequestListenEventAccess() -> bool;
     fn CGRequestPostEventAccess() -> bool;
+    fn CGPreflightScreenCaptureAccess() -> bool;
 
     // Private but long-standing: lets a background app hide the cursor.
     fn _CGSDefaultConnection() -> i32;
@@ -606,6 +607,11 @@ pub fn note_press() {
 pub fn dragging_files() -> bool {
     let (revision, files) = clipboard::latest_drag();
     files && revision != DRAG_BEFORE.load(Ordering::SeqCst)
+}
+
+/// Whether macOS lets MagicInput record the screen. Never asks.
+pub fn may_record_screen() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
 }
 
 /// A file name the way Windows writes it. The Mac splits é into e and an accent, which some
