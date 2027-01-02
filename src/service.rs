@@ -241,9 +241,9 @@ fn create_task(name: &str, description: &str, exe: &std::path::Path, args: &str,
     created.map(|_| ())
 }
 
-/// Install a downloaded update. Setup stops the service, and Windows then ends everything that
-/// belongs to its task, like the programs it started. So Setup gets a task of its own, which
-/// also means no administrator prompt: the service already runs as one.
+/// Install a downloaded update. Setup stops the service, whose Windows job also holds this
+/// program, so Setup gets a task of its own and can't be ended along with it. There's no
+/// administrator prompt: the service already runs as one.
 #[cfg(windows)]
 pub fn run_setup(setup: &std::path::Path) -> Result<(), String> {
     let task = create_task(SETUP_TASK, "Update MagicInput", setup, "/S", false)

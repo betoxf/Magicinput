@@ -680,7 +680,9 @@ fn glass_window(
     #[cfg(windows)]
     let builder = {
         use tao::platform::windows::WindowBuilderExtWindows;
-        builder.with_skip_taskbar(true)
+        // tao's own shadow puts invisible margins around the page: pale strips at the sides and
+        // a window that ends under the taskbar. Windows 11 adds one with the corners below.
+        builder.with_skip_taskbar(true).with_undecorated_shadow(false)
     };
     let window = builder.build(target).ok()?;
     let p = proxy.clone();
@@ -702,8 +704,22 @@ fn glass_window(
         let _ = apply_vibrancy(&window, NSVisualEffectMaterial::Popover, Some(NSVisualEffectState::Active), Some(16.0));
     }
     #[cfg(windows)]
-    let _ = window_vibrancy::apply_acrylic(&window, None);
+    {
+        let _ = window_vibrancy::apply_acrylic(&window, None);
+        round_corners(&window);
+    }
     Some((window, webview))
+}
+
+/// Rounded corners with a shadow, like other small Windows 11 windows. Windows 10 ignores it.
+#[cfg(windows)]
+fn round_corners(w: &Window) {
+    use tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+    let round = DWMWCP_ROUND;
+    unsafe {
+        DwmSetWindowAttribute(w.hwnd() as _, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&raw const round).cast(), size_of_val(&round) as u32);
+    }
 }
 
 /// On Windows, focus moving into the web page looks like the window losing it, so the panel goes

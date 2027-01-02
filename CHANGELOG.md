@@ -18,6 +18,8 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 ### Fixed
 
 - Moving the pointer quickly from side to side on the other computer no longer sends it home. That gesture now only works when the connection has stalled. Control+Option+Esc (Ctrl+Alt+Esc) always works.
+- A mouse sensor that trembles, or a program that moves the pointer or clicks, no longer takes control back from the other computer. Moving or clicking this computer's own mouse still does.
+- The Windows panel no longer has pale strips at its sides or ends under the taskbar.
 - Settings can no longer be lost if the panel and the service save them at the same moment.
 
 ## [0.11.2] - 2026-12-30

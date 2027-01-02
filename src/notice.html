@@ -68,9 +68,12 @@
     $('actions').hidden = busy || state === 'updated';
     $('update').textContent = state === 'available' ? 'Update' + both : state === 'ready' ? 'Restart' + both : 'Try again';
     $('update').onclick = () => send(state === 'ready' ? 'restart' : 'update');
-    // The window is sized to this, then shown.
-    send('notice_ready', $('notice').offsetHeight);
+    fit();
   };
+  // The window is sized to this, then shown.
+  let height = 0;
+  const fit = () => { if ($('notice').offsetHeight !== height) send('notice_ready', height = $('notice').offsetHeight); };
+  addEventListener('resize', fit);
   render(/*STATE*/);
 </script>
 </body>
