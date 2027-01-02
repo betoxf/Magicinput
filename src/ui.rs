@@ -10,6 +10,8 @@ use std::process::Command;
 use std::time::Duration;
 
 mod flight;
+#[cfg(target_os = "macos")]
+mod icon;
 mod share;
 mod shot;
 mod talk;
@@ -73,6 +75,8 @@ struct Tray {
     icon: TrayIcon,
     status: MenuItem,
     off: MenuItem,
+    #[cfg(target_os = "macos")]
+    squares: icon::Squares,
 }
 
 /// Start the settings window in its own process (at login only the icon, if it's turned on).
@@ -405,7 +409,11 @@ pub fn run(background: bool) {
                 crate::circle::show(pc_for_airdrop(&st));
                 flight.tick(st.as_ref().is_some_and(|s| s.peer.is_some()), target, &proxy);
                 quit_failed &= st.is_some();
-                if let Some(t) = &tray {
+                if let Some(t) = &mut tray {
+                    #[cfg(target_os = "macos")]
+                    if let Some(c) = Config::read() {
+                        t.squares.paused(c.paused);
+                    }
                     t.off.set_enabled(login);
                     t.status.set_text(if quit_failed {
                         "Couldn't stop sharing · Try again".into()
@@ -429,7 +437,10 @@ pub fn run(background: bool) {
                 }
                 match m["t"].as_str().unwrap_or("") {
                     "side" => save(|c| c.peer_side = v.as_str().and_then(crate::proto::Side::parse)),
-                    "pause" => save(|c| c.set_shared(Setting::Paused, v.as_bool().unwrap_or(true))),
+                    "pause" => {
+                        save(|c| c.set_shared(Setting::Paused, v.as_bool().unwrap_or(true)));
+                        let _ = proxy.send_event(UserEvent::Tick); // the icon shows it right away
+                    }
                     "swap" => save(|c| c.set_shared(Setting::SwapCtrlCmd, v.as_bool().unwrap_or(true))),
                     "pin_inputs" => {
                         if let Ok(request) = serde_json::from_value::<config::InputRequest>(v.clone())
@@ -656,6 +667,12 @@ pub fn run(background: bool) {
                 (None, _) => notice = None,
             }
             said = say;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(t) = &mut tray
+            && let Some(next) = t.squares.step(&t.icon)
+        {
+            *flow = ControlFlow::WaitUntil(next);
         }
         // Nothing on screen and no icon: nothing left to do.
         if win.is_none() && tray.is_none() && notice.is_none() && !flight.active() && !corner.active() {
@@ -906,52 +923,19 @@ fn make_tray() -> Option<Tray> {
         .build()
         .ok()?;
     #[cfg(target_os = "macos")]
-    apply_vector_icon(&icon);
+    let squares = icon::Squares::new(&icon, Config::read().is_some_and(|c| c.paused));
     status.set_text(status_line(&status::read()));
-    Some(Tray { icon, status, off })
+    Some(Tray {
+        icon,
+        status,
+        off,
+        #[cfg(target_os = "macos")]
+        squares,
+    })
 }
 
 fn load_icon() -> Option<Icon> {
     decode_icon(TRAY_PNG)
-}
-
-/// Give the Mac menu bar icon a live vector image, so macOS draws it at the screen's exact
-/// resolution like its own icons: the app icon's two overlapping squares, the overlap cut out.
-/// (Windows keeps the bundled icon.)
-#[cfg(target_os = "macos")]
-fn apply_vector_icon(tray: &TrayIcon) -> Option<()> {
-    use block2::RcBlock;
-    use objc2::MainThreadMarker;
-    use objc2::runtime::Bool;
-    use objc2_app_kit::{NSBezierPath, NSColor, NSImage, NSWindingRule};
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
-
-    let mtm = MainThreadMarker::new()?;
-    let button = tray.ns_status_item()?.button(mtm)?;
-    // The proportions of installer/make-icons.py (a square of 360 and a second one 154 right and
-    // 52 down, corners of 86), with 12-point squares.
-    let s = 12.0;
-    let (dx, dy, r) = (s * 154.0 / 360.0, s * 52.0 / 360.0, s * 86.0 / 360.0);
-    let (w, h) = (18.0, 16.0);
-    // Runs whenever macOS draws the icon, at whatever resolution it needs.
-    let handler = RcBlock::new(move |_: NSRect| -> Bool {
-        let half = |v: f64| (v * 2.0).round() / 2.0;
-        let (x0, y0) = (half((w - s - dx) / 2.0), half((h - s - dy) / 2.0));
-        let square = |x: f64, y: f64| {
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(NSRect::new(NSPoint::new(x, y), NSSize::new(s, s)), r, r)
-        };
-        // y grows upwards here, so the first (left) square is the higher one.
-        let path = square(x0, y0 + dy);
-        path.appendBezierPath(&square(x0 + dx, y0));
-        path.setWindingRule(NSWindingRule::EvenOdd);
-        NSColor::blackColor().setFill();
-        path.fill();
-        Bool::YES
-    });
-    let image = NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(w, h), false, &handler);
-    image.setTemplate(true);
-    button.setImage(Some(&image));
-    Some(())
 }
 
 fn decode_icon(png: &[u8]) -> Option<Icon> {
