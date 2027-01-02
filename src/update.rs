@@ -399,14 +399,14 @@ pub fn report_url() -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn system() -> String {
+pub fn system() -> String {
     let v = Command::new("/usr/bin/sw_vers").arg("-productVersion").output().ok();
     let v = v.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     format!("macOS {v}").trim().to_string()
 }
 
 #[cfg(windows)]
-fn system() -> String {
+pub fn system() -> String {
     use std::os::windows::process::CommandExt;
     // "Microsoft Windows [Version 10.0.22631.4317]"
     let out = Command::new("cmd").args(["/c", "ver"]).creation_flags(0x0800_0000).output().ok();

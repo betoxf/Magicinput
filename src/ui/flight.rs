@@ -1,0 +1,473 @@
+//! Dragging files over the edge: the place to drop them, and the animation of them leaving one
+//! screen and arriving on the other. The service tells this process when files come near the edge
+//! (`files_near_edge`) and when some arrive (`Panel`), over the panel's local port.
+
+use std::path::{Path, PathBuf};
+
+use super::*;
+use crate::net::files::{self, Batch};
+use crate::proto::Purpose;
+
+const HTML: &str = include_str!("flight.html");
+/// How deep into the screen the light can reach, in points. It runs along the whole edge and lets
+/// every click through.
+const DEPTH: f64 = 460.0;
+/// The part that takes the files. Small, since it's in the way of whatever is at the edge.
+const ZONE: (f64, f64) = (96.0, 320.0);
+/// Pictures up to this size show themselves instead of a file icon.
+const MAX_THUMB: u64 = 8 << 20;
+/// The page is kept for the next drag for a while.
+const KEEP: Duration = Duration::from_secs(600);
+
+/// The service's line to the panel process.
+pub struct Panel(Option<TcpStream>);
+
+impl Panel {
+    pub fn connect() -> Panel {
+        if cfg!(test) {
+            return Panel(None);
+        }
+        let stream = TcpStream::connect_timeout(&([127, 0, 0, 1], UI_PORT).into(), Duration::from_millis(300));
+        Panel(stream.ok().filter(|s| s.set_nodelay(true).is_ok()))
+    }
+
+    /// Whether the panel is there to hear it.
+    pub fn say(&mut self, message: &Value) -> bool {
+        self.0.as_mut().is_some_and(|s| s.write_all(format!("{message}\n").as_bytes()).is_ok())
+    }
+}
+
+/// Called by the service, on a thread of its own.
+pub fn files_near_edge(side: Side, at: (f64, f64), display: Rect) {
+    tell_panel(&json!({ "t": "near", "side": side, "at": at, "display": display }));
+}
+
+pub fn files_gone() {
+    tell_panel(&json!({ "t": "gone" }));
+}
+
+/// The pointer moves often, so the connection stays open.
+fn tell_panel(message: &Value) {
+    static LINE: std::sync::Mutex<Panel> = std::sync::Mutex::new(Panel(None));
+    let mut line = LINE.lock().unwrap();
+    // The panel may have been closed since.
+    if !line.say(message) {
+        *line = Panel::connect();
+        line.say(message);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Doing {
+    Nothing,
+    Offering,
+    Sending,
+    Receiving,
+}
+
+pub struct Flight {
+    window: Option<(Window, WebView)>,
+    catcher: Option<(Window, Rect)>,
+    /// Files let go over the catcher, which the Mac reports one by one.
+    dropped: Vec<PathBuf>,
+    ready: bool,
+    /// What to tell the page once it has loaded.
+    waiting: Vec<String>,
+    doing: Doing,
+    used: std::time::Instant,
+    /// Received files to show once they have landed.
+    landed: Vec<PathBuf>,
+}
+
+impl Flight {
+    pub fn new() -> Flight {
+        Flight {
+            window: None,
+            catcher: None,
+            dropped: Vec::new(),
+            ready: false,
+            waiting: Vec::new(),
+            doing: Doing::Nothing,
+            used: std::time::Instant::now(),
+            landed: Vec::new(),
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        self.doing != Doing::Nothing
+    }
+
+    fn tell(&mut self, script: String) {
+        match &self.window {
+            Some((_, wv)) if self.ready => {
+                let _ = wv.evaluate_script(&script);
+            }
+            _ => self.waiting.push(script),
+        }
+    }
+
+    /// Something the service said.
+    pub fn hear(&mut self, v: &Value, target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>, st: &Option<status::Status>) {
+        self.used = std::time::Instant::now();
+        let peer = st.as_ref().and_then(|s| s.peer.clone()).unwrap_or_else(|| "the other computer".into());
+        match v["t"].as_str().unwrap_or("") {
+            "near" if matches!(self.doing, Doing::Nothing | Doing::Offering) => {
+                let parsed = (Side::deserialize(&v["side"]), <(f64, f64)>::deserialize(&v["at"]), Rect::deserialize(&v["display"]));
+                let (Ok(side), Ok(at), Ok(display)) = parsed else { return };
+                let k = platform::pointer_scale();
+                let away = distance(side, display, at) / k;
+                let light = along_edge(side, display, DEPTH * k);
+                let middle = if matches!(side, Side::Left | Side::Right) { at.1 - light.y } else { at.0 - light.x } / k;
+                let reachable = away <= ZONE.0;
+                let near = (1.0 - (away - ZONE.0 * 0.4).max(0.0) / crate::core::DRAG_REACH).clamp(0.0, 1.0);
+                let what = json!({ "side": side, "peer": peer, "middle": middle, "near": near, "reachable": reachable });
+                if self.doing == Doing::Nothing {
+                    self.shine(light, target, proxy);
+                    self.doing = Doing::Offering;
+                    self.tell(format!("offer({what})"));
+                } else {
+                    self.tell(format!("closer({what})"));
+                }
+                let zone = placed(side, display, at, ZONE, k);
+                let covers = self.catcher.as_ref().is_some_and(|(_, old)| (old.y - zone.y).hypot(old.x - zone.x) < 90.0 * k);
+                if !reachable {
+                    self.catcher = None;
+                } else if !covers {
+                    self.catcher = catcher(target, proxy, zone).map(|w| (w, zone));
+                }
+            }
+            // The button may just have been let go over the zone: give the drop a moment.
+            "gone" if self.doing == Doing::Offering => {
+                let p = proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(350));
+                    let _ = p.send_event(UserEvent::Files(json!({ "t": "withdraw" })));
+                });
+            }
+            "withdraw" if self.doing == Doing::Offering => self.tell("withdraw()".into()),
+            "over" if self.doing == Doing::Offering => self.tell(format!("over({})", v["v"])),
+            "dropped" if self.doing == Doing::Offering => {
+                let mut paths: Vec<PathBuf> = Vec::deserialize(&v["paths"]).unwrap_or_default();
+                paths.append(&mut self.dropped);
+                if !paths.is_empty() {
+                    self.send(paths, proxy, st);
+                }
+            }
+            "progress" if matches!(self.doing, Doing::Sending | Doing::Receiving) => self.tell(format!("progress({})", v["v"])),
+            "sent" if self.doing == Doing::Sending => self.tell(format!("sent({})", v["v"])),
+            "arriving" if matches!(self.doing, Doing::Nothing | Doing::Offering) => {
+                let side = Side::deserialize(&v["side"]).unwrap_or(Side::Right);
+                let displays = platform::displays();
+                let edge = |d: &&Rect| geom::near_edge(&displays, d.x + d.w / 2.0, d.y + d.h / 2.0, side, f64::INFINITY).is_some();
+                let Some(display) = displays.iter().find(|d| d.contains(0.0, 0.0)).filter(edge).or_else(|| displays.iter().find(edge)) else { return };
+                let k = platform::pointer_scale();
+                let light = along_edge(side, *display, DEPTH * k);
+                let middle = if matches!(side, Side::Left | Side::Right) { light.h } else { light.w } / k * 0.46;
+                self.catcher = None;
+                self.shine(light, target, proxy);
+                self.doing = Doing::Receiving;
+                self.tell(format!("arrive({})", json!({ "side": side, "peer": peer, "middle": middle, "name": v["name"], "count": v["count"] })));
+            }
+            "landed" => {
+                let paths: Vec<PathBuf> = Vec::deserialize(&v["paths"]).unwrap_or_default();
+                if self.doing != Doing::Receiving {
+                    return reveal(&paths);
+                }
+                let file = describe(&paths);
+                self.landed = paths;
+                self.tell(format!("landed({file})"));
+            }
+            "lost" if self.doing == Doing::Receiving => self.tell("lost()".into()),
+            _ => {}
+        }
+    }
+
+    /// Something the page said. Whether it was meant for us.
+    pub fn answer(&mut self, t: &str) -> bool {
+        match t {
+            "flight_ready" => {
+                self.ready = true;
+                for script in std::mem::take(&mut self.waiting) {
+                    self.tell(script);
+                }
+            }
+            "flight_landed" => reveal(&std::mem::take(&mut self.landed)),
+            "flight_over" => {
+                self.doing = Doing::Nothing;
+                self.hide();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Now and then: let go of a page nobody has used for a while.
+    pub fn tick(&mut self) {
+        if self.window.is_some() && self.used.elapsed() > KEEP {
+            *self = Flight::new();
+        }
+    }
+
+    /// Files held or let go over the catcher (Mac).
+    pub fn drag_event(&mut self, event: &WindowEvent, proxy: &EventLoopProxy<UserEvent>) {
+        match event {
+            WindowEvent::HoveredFile(_) => self.tell("over(true)".into()),
+            WindowEvent::DroppedFile(path) => {
+                if self.dropped.is_empty() {
+                    let p = proxy.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(40));
+                        let _ = p.send_event(UserEvent::Files(json!({ "t": "dropped" })));
+                    });
+                }
+                self.dropped.push(path.clone());
+            }
+            _ => {}
+        }
+    }
+
+    pub fn is_catcher(&self, id: tao::window::WindowId) -> bool {
+        self.catcher.as_ref().is_some_and(|(w, _)| w.id() == id)
+    }
+
+    fn hide(&mut self) {
+        self.catcher = None;
+        if let Some((w, _)) = &self.window {
+            w.set_visible(false);
+        }
+    }
+
+    /// Lay the light's window along the edge.
+    fn shine(&mut self, place: Rect, target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>) {
+        if self.window.is_none() {
+            self.ready = false;
+            self.window = open(target, proxy);
+        }
+        let Some((w, _)) = &self.window else { return };
+        set_bounds(w, place);
+        let _ = w.set_ignore_cursor_events(true);
+        w.set_visible(true);
+    }
+
+    fn send(&mut self, paths: Vec<PathBuf>, proxy: &EventLoopProxy<UserEvent>, st: &Option<status::Status>) {
+        self.doing = Doing::Sending;
+        self.catcher = None;
+        self.tell(format!("launch({})", describe(&paths)));
+        let address = st.as_ref().and_then(|s| s.peer_address.as_ref()?.parse().ok());
+        let linked = st.as_ref().is_some_and(|s| s.about.is_some());
+        let p = proxy.clone();
+        std::thread::spawn(move || {
+            let mut said = 0.0;
+            let sent = address.ok_or("not connected".into()).and_then(|address| {
+                files::send(address, &Config::load().code, Purpose::Drop, Batch::of_files(&paths, None)?, linked, &mut |done| {
+                    if done - said > 0.01 || done >= 1.0 {
+                        said = done;
+                        let _ = p.send_event(UserEvent::Files(json!({ "t": "progress", "v": done })));
+                    }
+                })
+            });
+            if let Err(e) = &sent {
+                eprintln!("send files: {e}");
+            }
+            let _ = p.send_event(UserEvent::Files(json!({ "t": "sent", "v": sent.unwrap_or(false) })));
+        });
+    }
+}
+
+/// How far the pointer still is from the edge.
+fn distance(side: Side, d: Rect, at: (f64, f64)) -> f64 {
+    match side {
+        Side::Left => at.0 - d.x,
+        Side::Right => d.right() - at.0,
+        Side::Top => at.1 - d.y,
+        Side::Bottom => d.bottom() - at.1,
+    }
+    .max(0.0)
+}
+
+/// The strip of the display along this edge.
+fn along_edge(side: Side, d: Rect, depth: f64) -> Rect {
+    let (w, h) = (depth.min(d.w), depth.min(d.h));
+    match side {
+        Side::Left => Rect { w, ..d },
+        Side::Right => Rect { x: d.right() - w, w, ..d },
+        Side::Top => Rect { h, ..d },
+        Side::Bottom => Rect { y: d.bottom() - h, h, ..d },
+    }
+}
+
+/// An area of `size` (points: deep, long) against the edge, next to the pointer. `k`: units per
+/// point.
+fn placed(side: Side, d: Rect, at: (f64, f64), size: (f64, f64), k: f64) -> Rect {
+    let strip = along_edge(side, d, size.0 * k);
+    let long = size.1 * k;
+    if matches!(side, Side::Left | Side::Right) {
+        Rect { y: (at.1 - long / 2.0).clamp(d.y, (d.bottom() - long).max(d.y)), h: long.min(d.h), ..strip }
+    } else {
+        Rect { x: (at.0 - long / 2.0).clamp(d.x, (d.right() - long).max(d.x)), w: long.min(d.w), ..strip }
+    }
+}
+
+fn set_bounds(w: &Window, r: Rect) {
+    #[cfg(target_os = "macos")]
+    {
+        w.set_inner_size(LogicalSize::new(r.w, r.h));
+        w.set_outer_position(LogicalPosition::new(r.x, r.y));
+    }
+    #[cfg(windows)]
+    {
+        w.set_outer_position(tao::dpi::PhysicalPosition::new(r.x, r.y));
+        w.set_inner_size(tao::dpi::PhysicalSize::new(r.w, r.h));
+    }
+}
+
+fn bare_window(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>) -> Option<Window> {
+    let builder = WindowBuilder::new()
+        .with_title("MagicInput")
+        .with_resizable(false)
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_always_on_top(true)
+        .with_visible_on_all_workspaces(true)
+        .with_focused(false)
+        .with_focusable(false)
+        .with_visible(false);
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        builder.with_has_shadow(false)
+    };
+    #[cfg(windows)]
+    let builder = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        builder.with_skip_taskbar(true).with_undecorated_shadow(false).with_drag_and_drop(false)
+    };
+    builder.build(target).ok()
+}
+
+fn open(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>) -> Option<(Window, WebView)> {
+    let window = bare_window(target)?;
+    let p = proxy.clone();
+    let webview = WebViewBuilder::new()
+        .with_html(HTML)
+        .with_transparent(true)
+        .with_focused(false)
+        .with_ipc_handler(move |req| {
+            let _ = p.send_event(UserEvent::Ipc(req.body().clone()));
+        })
+        .build(&window)
+        .ok()?;
+    Some((window, webview))
+}
+
+/// An all but invisible window that takes the files (see `drag_event`). macOS looks right
+/// through one that's entirely clear.
+#[cfg(target_os = "macos")]
+fn catcher(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, _proxy: &EventLoopProxy<UserEvent>, place: Rect) -> Option<Window> {
+    let w = bare_window(target)?;
+    w.set_background_color(Some((255, 255, 255, 3)));
+    set_bounds(&w, place);
+    w.set_visible(true);
+    Some(w)
+}
+
+/// Explorer may not use its usual way to drop files onto a program that runs as administrator,
+/// as this one does when the service started it. The old way works: an all but invisible window
+/// on top of the animation that asks for `WM_DROPFILES` and lets it through.
+#[cfg(windows)]
+fn catcher(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>, place: Rect) -> Option<Window> {
+    use tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    const ID: usize = 2;
+    /// The message that carries the files between the two programs.
+    const WM_COPYGLOBALDATA: u32 = 0x0049;
+    unsafe extern "system" fn watch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, proxy: usize) -> LRESULT {
+        let proxy = proxy as *mut EventLoopProxy<UserEvent>;
+        unsafe {
+            if msg == WM_DROPFILES {
+                let files = wparam as HDROP;
+                let paths: Vec<PathBuf> = (0..DragQueryFileW(files, u32::MAX, std::ptr::null_mut(), 0))
+                    .map(|i| {
+                        let mut name = vec![0u16; DragQueryFileW(files, i, std::ptr::null_mut(), 0) as usize + 1];
+                        let n = DragQueryFileW(files, i, name.as_mut_ptr(), name.len() as u32);
+                        std::os::windows::ffi::OsStringExt::from_wide(&name[..n as usize])
+                    })
+                    .map(|s: std::ffi::OsString| s.into())
+                    .collect();
+                DragFinish(files);
+                let _ = (*proxy).send_event(UserEvent::Files(json!({ "t": "dropped", "paths": paths })));
+                return 0;
+            }
+            if msg == WM_NCDESTROY {
+                RemoveWindowSubclass(hwnd, Some(watch), ID);
+                drop(Box::from_raw(proxy));
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+    }
+    let w = bare_window(target)?;
+    set_bounds(&w, place);
+    let hwnd = w.hwnd() as HWND;
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED as isize);
+        SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
+        for msg in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {
+            ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, std::ptr::null_mut());
+        }
+        SetWindowSubclass(hwnd, Some(watch), ID, Box::into_raw(Box::new(proxy.clone())) as usize);
+        DragAcceptFiles(hwnd, 1);
+    }
+    w.set_visible(true);
+    Some(w)
+}
+
+/// Open the folder with the file selected. Several land in the same folder.
+fn reveal(paths: &[PathBuf]) {
+    if let Some(path) = paths.first() {
+        platform::reveal(path);
+    }
+}
+
+/// How the files look on their way: a name, how many, and the picture if it's one.
+fn describe(paths: &[PathBuf]) -> Value {
+    let name = paths.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+    json!({ "name": name, "count": paths.len(), "thumb": if paths.len() == 1 { thumb(&paths[0]) } else { None } })
+}
+
+fn thumb(path: &Path) -> Option<String> {
+    use base64::Engine;
+    let kind = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => "png",
+        "jpg" | "jpeg" => "jpeg",
+        "gif" => "gif",
+        "webp" => "webp",
+        _ => return None,
+    };
+    if std::fs::metadata(path).ok()?.len() > MAX_THUMB {
+        return None;
+    }
+    Some(format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(std::fs::read(path).ok()?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_light_runs_along_the_edge_and_the_zone_follows_the_pointer() {
+        let d = Rect { x: 1000.0, y: -200.0, w: 800.0, h: 600.0 };
+        let light = along_edge(Side::Right, d, DEPTH);
+        assert_eq!((light.x, light.right(), light.y, light.h), (1340.0, 1800.0, -200.0, 600.0));
+        assert_eq!(distance(Side::Right, d, (1790.0, 100.0)), 10.0);
+        assert_eq!(distance(Side::Top, d, (1790.0, -260.0)), 0.0);
+        let right = placed(Side::Right, d, (1790.0, 100.0), ZONE, 1.0);
+        assert_eq!((right.right(), right.y, right.w, right.h), (1800.0, -60.0, 96.0, 320.0));
+        let corner = placed(Side::Left, d, (1001.0, 399.0), ZONE, 1.0);
+        assert_eq!((corner.x, corner.bottom()), (1000.0, 400.0));
+        let scaled = placed(Side::Bottom, d, (1400.0, 399.0), ZONE, 1.5);
+        assert_eq!((scaled.w, scaled.h, scaled.x, scaled.bottom()), (480.0, 144.0, 1160.0, 400.0));
+    }
+}

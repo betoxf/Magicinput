@@ -4,11 +4,15 @@
 //! the window is open, or while the icon is turned on. Settings are saved to the config file,
 //! which the service picks up live; the service reports back through the status file.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 use std::time::Duration;
 
+mod flight;
+pub use flight::{Panel, files_gone, files_near_edge};
+
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
@@ -50,6 +54,10 @@ enum UserEvent {
     LoginChanged,
     /// The newest release, if GitHub answered.
     UpdateChecked(Option<String>),
+    /// Whether a note to the studio went out.
+    NoteSent(bool),
+    /// Files dragged over the edge, in either direction (see `flight`).
+    Files(Value),
     /// Another window came to the front (Windows; see `watch_activation`).
     #[cfg_attr(not(windows), allow(dead_code))]
     Deactivated,
@@ -172,15 +180,21 @@ pub fn run(background: bool) {
         let p = proxy.clone();
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
-                let mut line = String::new();
-                let _ = BufReader::new(s).read_line(&mut line);
-                match line.trim() {
-                    "show" => {
-                        let _ = p.send_event(UserEvent::Show);
+                let p = p.clone();
+                // Files on their way keep their connection for as long as it takes.
+                std::thread::spawn(move || {
+                    for line in BufReader::new(s.take(16 << 20)).lines().map_while(Result::ok) {
+                        let event = match line.trim() {
+                            "show" => UserEvent::Show,
+                            "exit" => std::process::exit(0),
+                            line => match serde_json::from_str(line) {
+                                Ok(v) => UserEvent::Files(v),
+                                Err(_) => return,
+                            },
+                        };
+                        let _ = p.send_event(event);
                     }
-                    "exit" => std::process::exit(0),
-                    _ => {}
-                }
+                });
             }
         });
     }
@@ -261,6 +275,9 @@ pub fn run(background: bool) {
     // Give the network a moment after signing in.
     let mut look_at = started + Duration::from_secs(if at_start { 10 } else { 60 });
     let mut st = status::read();
+    let mut flight = flight::Flight::new();
+    // Open the panel at the report form.
+    let mut reporting = false;
 
     event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
@@ -304,7 +321,10 @@ pub fn run(background: bool) {
                     save(|c| c.show_tray = false);
                     tray = None;
                 }
-                "report" => open_url(&update::report_url()),
+                "report" => {
+                    show = true;
+                    reporting = true;
+                }
                 "quit" => {
                     if let Err(e) = service::QUIT.send() && status::read().is_some() {
                         // Keep a way to retry if the service couldn't be reached.
@@ -320,6 +340,12 @@ pub fn run(background: bool) {
                 _ => {}
             },
             Event::UserEvent(UserEvent::LoginChanged) => login = service::installed(),
+            Event::UserEvent(UserEvent::Files(v)) => flight.hear(&v, target, &proxy, &st),
+            Event::UserEvent(UserEvent::NoteSent(ok)) => {
+                if let Some((_, wv)) = &win {
+                    let _ = wv.evaluate_script(&format!("noteSent({ok})"));
+                }
+            }
             Event::UserEvent(UserEvent::UpdateChecked(found)) => {
                 if let Some(v) = found {
                     check = Release::Current;
@@ -349,6 +375,7 @@ pub fn run(background: bool) {
                 if check == Release::Updated && started.elapsed() > Duration::from_secs(10) {
                     check = Release::Idle;
                 }
+                flight.tick();
                 st = status::read();
                 quit_failed &= st.is_some();
                 if let Some(t) = &tray {
@@ -369,6 +396,9 @@ pub fn run(background: bool) {
             Event::UserEvent(UserEvent::Ipc(msg)) => {
                 let Ok(m) = serde_json::from_str::<Value>(&msg) else { return };
                 let v = &m["v"];
+                if flight.answer(m["t"].as_str().unwrap_or("")) {
+                    return;
+                }
                 match m["t"].as_str().unwrap_or("") {
                     "side" => save(|c| c.peer_side = v.as_str().and_then(crate::proto::Side::parse)),
                     "pause" => save(|c| c.set_shared(Setting::Paused, v.as_bool().unwrap_or(true))),
@@ -442,7 +472,16 @@ pub fn run(background: bool) {
                         }
                     }
                     "buy" => open_url(crate::license::BUY_URL),
-                    "report" => open_url(&update::report_url()),
+                    "report_github" => open_url(&update::report_url()),
+                    "note" => {
+                        let (note, email) = (v["note"].as_str().unwrap_or("").to_string(), v["email"].as_str().unwrap_or("").to_string());
+                        let other = partner(&st).map(|(version, _)| version.to_string());
+                        let p = proxy.clone();
+                        std::thread::spawn(move || {
+                            let _ = p.send_event(UserEvent::NoteSent(crate::report::send(&note, &email, other.as_deref())));
+                        });
+                        return;
+                    }
                     "check_update" => manual_check = true,
                     "check_updates" if !store => save(|c| c.set_shared(Setting::CheckUpdates, v.as_bool().unwrap_or(false))),
                     "release_page" => open_url(update::RELEASES_URL),
@@ -509,6 +548,7 @@ pub fn run(background: bool) {
                 }
             }
             // Dropping the window frees the web view entirely.
+            Event::WindowEvent { window_id, ref event, .. } if flight.is_catcher(window_id) => flight.drag_event(event, &proxy),
             Event::WindowEvent { window_id, .. } if win.as_ref().is_none_or(|(w, _)| w.id() != window_id) => {}
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => win = None,
             // Like a menu: clicking anywhere else closes the panel.
@@ -570,6 +610,10 @@ pub fn run(background: bool) {
                 }
             }
         }
+        if reporting && shown && loaded && let Some((_, wv)) = &win {
+            reporting = false;
+            let _ = wv.evaluate_script("reporting(true)");
+        }
         // The panel says it all itself while it's open.
         if (shown || show) && seen != release {
             seen = release.clone();
@@ -586,7 +630,7 @@ pub fn run(background: bool) {
             said = say;
         }
         // Nothing on screen and no icon: nothing left to do.
-        if win.is_none() && tray.is_none() && notice.is_none() {
+        if win.is_none() && tray.is_none() && notice.is_none() && !flight.active() {
             *flow = ControlFlow::Exit;
         }
     });
@@ -609,6 +653,12 @@ fn open_window(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy
 fn open_notice(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &EventLoopProxy<UserEvent>, release: &Release, st: &Option<status::Status>) -> Option<(Window, WebView)> {
     let html = NOTICE_HTML.replace("/*STATE*/", &notice_state(release, st));
     glass_window(target, proxy, &html, LogicalSize::new(NOTICE_W, 90.0), false)
+}
+
+/// The system's name and version. Asking takes a moment, so only once.
+fn system() -> &'static str {
+    static SYSTEM: std::sync::LazyLock<String> = std::sync::LazyLock::new(update::system);
+    &SYSTEM
 }
 
 /// The other computer, if it can be updated from here: connected, and 0.12 or later.
@@ -1171,6 +1221,7 @@ fn state(st: &Option<status::Status>, login: bool, names: &MonitorNames, release
     json!({
         "os": if cfg!(target_os = "macos") { "mac" } else { "windows" },
         "version": env!("CARGO_PKG_VERSION"),
+        "system": system(),
         "update": release,
         "check_updates": c.check_updates,
         "auto_update": c.auto_update,

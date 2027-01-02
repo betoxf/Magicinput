@@ -594,6 +594,26 @@ pub fn idle_ms() -> u64 {
     (unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) } * 1000.0) as u64
 }
 
+static DRAG_BEFORE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// A button went down, which may start a drag. Asking the pasteboard takes too long for the
+/// input thread.
+pub fn note_press() {
+    std::thread::spawn(|| DRAG_BEFORE.store(clipboard::latest_drag().0, Ordering::SeqCst));
+}
+
+/// Whether files are being dragged since the button went down.
+pub fn dragging_files() -> bool {
+    let (revision, files) = clipboard::latest_drag();
+    files && revision != DRAG_BEFORE.load(Ordering::SeqCst)
+}
+
+/// A file name the way Windows writes it. The Mac splits é into e and an accent, which some
+/// Windows programs take for another name.
+pub fn composed(name: &str) -> String {
+    objc2_foundation::NSString::from_str(name).precomposedStringWithCanonicalMapping().to_string()
+}
+
 /// Show a file in Finder.
 pub fn reveal(path: &std::path::Path) {
     let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
@@ -645,6 +665,11 @@ mod tests {
         set_modifier(&peer, 0xE5, false);
         assert_eq!(peer.load(Ordering::Relaxed), 0);
         assert_eq!(local.load(Ordering::Relaxed), 0x0010_0008);
+    }
+
+    #[test]
+    fn accents_arrive_in_one_piece() {
+        assert_eq!(composed("Cotizacio\u{301}n.pdf"), "Cotizaci\u{f3}n.pdf");
     }
 
     #[test]

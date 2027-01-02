@@ -27,26 +27,99 @@ static HIDDEN: AtomicBool = AtomicBool::new(false);
 static SCROLL_REM: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
 
 pub mod clipboard {
-    fn revision() -> Option<u64> {
+    use std::borrow::Cow;
+
+    use crate::net::files::MAX_COPY;
+    use crate::platform::Clip;
+
+    pub fn revision() -> Option<u64> {
         let n = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
         (n != 0).then_some(u64::from(n))
     }
 
-    pub fn read(last: Option<u64>) -> Option<(u64, String)> {
+    pub fn read(last: Option<u64>) -> Option<(u64, Clip)> {
         let before = revision()?;
-        let text = arboard::Clipboard::new().ok()?.get_text().ok()?;
+        if Some(before) == last {
+            return None;
+        }
+        // Files first, then text, which apps like Word accompany with a picture of it.
+        let mut cb = arboard::Clipboard::new().ok()?;
+        let files = cb.get().file_list().ok().filter(|f| !f.is_empty()).map(Clip::Files);
+        let clip = files.or_else(|| cb.get_text().ok().map(Clip::Text)).or_else(|| encode(cb.get_image().ok()?).map(Clip::Picture))?;
         let after = revision()?;
         // Rendering a delayed copy can advance the sequence. Retry that sample.
-        (before == after && Some(after) != last).then_some((after, text))
+        (before == after && Some(after) != last).then_some((after, clip))
     }
 
-    pub fn write(text: &str, current: &dyn Fn() -> bool) -> Option<u64> {
+    fn encode(image: arboard::ImageData) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut png = png::Encoder::new(&mut out, image.width as u32, image.height as u32);
+        png.set_color(png::ColorType::Rgba);
+        png.set_depth(png::BitDepth::Eight);
+        png.set_compression(png::Compression::Fast);
+        png.write_header().ok()?.write_image_data(&image.bytes).ok()?;
+        (out.len() as u64 <= MAX_COPY).then_some(out)
+    }
+
+    fn decode(bytes: &[u8]) -> Option<arboard::ImageData<'static>> {
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        // Whatever the Mac's PNG uses (palette, grey, 16 bits), as 8-bit RGBA.
+        decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+        let mut reader = decoder.read_info().ok()?;
+        let mut buf = vec![0; reader.output_buffer_size()?];
+        let info = reader.next_frame(&mut buf).ok()?;
+        buf.truncate(info.buffer_size());
+        if info.color_type == png::ColorType::GrayscaleAlpha {
+            buf = buf.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect();
+        }
+        Some(arboard::ImageData { width: info.width as usize, height: info.height as usize, bytes: Cow::Owned(buf) })
+    }
+
+    pub fn write(clip: &Clip, current: &dyn Fn() -> bool) -> Option<u64> {
+        // Decoding a big screenshot takes a moment: do it before taking the clipboard.
+        let picture = match clip {
+            Clip::Picture(png) => Some(decode(png)?),
+            _ => None,
+        };
         let mut cb = arboard::Clipboard::new().ok()?;
         if !current() {
             return None;
         }
-        cb.set_text(text).ok()?;
+        match clip {
+            Clip::Text(text) => cb.set_text(text),
+            Clip::Files(paths) => cb.set().file_list(paths),
+            Clip::Picture(_) => cb.set_image(picture?),
+        }
+        .ok()?;
         revision()
+    }
+
+    #[test]
+    #[ignore = "uses the real clipboard"]
+    fn pictures_and_files_go_through_the_clipboard() {
+        let tray = include_bytes!("../../assets/tray.png");
+        let size = |png: &[u8]| decode(png).map(|i| (i.width, i.height, i.bytes.into_owned()));
+        let n = write(&Clip::Picture(tray.to_vec()), &|| true).unwrap();
+        assert!(read(Some(n)).is_none(), "what we put there isn't news");
+        let Some((_, Clip::Picture(back))) = read(None) else { panic!("no picture") };
+        assert_eq!(size(&back), size(tray));
+        let file = std::env::temp_dir().join("Cotizaci\u{f3}n 1.txt");
+        std::fs::write(&file, "x").unwrap();
+        write(&Clip::Files(vec![file.clone()]), &|| true).unwrap();
+        let Some((_, Clip::Files(files))) = read(None) else { panic!("no files") };
+        assert_eq!(files[0].file_name(), file.file_name());
+        std::fs::remove_file(file).unwrap();
+        assert!(write(&Clip::Text("newer".into()), &|| false).is_none());
+    }
+
+    #[test]
+    fn a_picture_survives_the_trip_as_a_png() {
+        let bytes: Vec<u8> = (0..4 * 6).map(|i| i as u8 * 9).collect();
+        let png = encode(arboard::ImageData { width: 3, height: 2, bytes: Cow::Borrowed(&bytes) }).unwrap();
+        let back = decode(&png).unwrap();
+        assert_eq!((back.width, back.height, back.bytes.as_ref()), (3, 2, bytes.as_slice()));
+        assert_eq!(decode(include_bytes!("../../assets/tray.png")).unwrap().bytes.len() % 4, 0);
+        assert!(decode(b"not a picture").is_none());
     }
 }
 
@@ -353,6 +426,30 @@ pub fn idle_ms() -> u64 {
         }
         windows_sys::Win32::System::SystemInformation::GetTickCount().wrapping_sub(info.dwTime) as u64
     }
+}
+
+/// Nothing to remember when a button goes down: `dragging_files` can tell by itself.
+pub fn note_press() {}
+
+/// Whether something is being dragged from one program to another, as opposed to a window being
+/// moved or text selected: a window of the system's own then has the mouse. What it is, files or
+/// text, only shows once it's let go.
+pub fn dragging_files() -> bool {
+    unsafe {
+        let mut info: GUITHREADINFO = std::mem::zeroed();
+        info.cbSize = size_of::<GUITHREADINFO>() as u32;
+        if GetGUIThreadInfo(0, &mut info) == 0 || info.hwndCapture.is_null() {
+            return false;
+        }
+        let mut class = [0u16; 32];
+        let n = GetClassNameW(info.hwndCapture, class.as_mut_ptr(), class.len() as i32);
+        String::from_utf16_lossy(&class[..n.max(0) as usize]) == "CLIPBRDWNDCLASS"
+    }
+}
+
+/// Names are in one piece here already (see the Mac's).
+pub fn composed(name: &str) -> String {
+    name.into()
 }
 
 /// Show a file in Explorer.

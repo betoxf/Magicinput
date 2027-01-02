@@ -1,0 +1,293 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>MagicInput</title>
+<style>
+  /* Files on their way between the two computers. The window lies along the edge of the screen that
+     leads to the other one: light rises from that edge, files dive into it or come out of it. */
+  :root { --text: #0d0d0f; --muted: rgba(13,13,15,.62); --pill: rgba(252,252,255,.93); --ink: #6a7080; }
+  @media (prefers-color-scheme: dark) { :root { --text: #f5f5f7; --muted: rgba(245,245,247,.68); --pill: rgba(30,32,42,.92); } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; cursor: default; color: var(--text);
+    font: 600 12.5px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    -webkit-user-select: none; user-select: none; -webkit-font-smoothing: antialiased; }
+  #light { position: fixed; inset: 0; width: 100%; height: 100%; }
+  #card, #folder, #label { position: fixed; left: 0; top: 0; opacity: 0; will-change: transform, opacity; }
+  #card { width: 68px; height: 84px; margin: -42px 0 0 -34px; filter: drop-shadow(0 0 16px rgba(190,215,255,.75)) drop-shadow(0 8px 14px rgba(8,16,48,.35)); }
+  .paper { position: absolute; inset: 0; border-radius: 10px; background: linear-gradient(160deg, #fff, #e6ebf7);
+    display: grid; place-items: end center; padding-bottom: 10px; color: var(--ink);
+    font-size: 11.5px; font-weight: 700; letter-spacing: .03em; background-size: cover; background-position: center; }
+  .paper.fold { clip-path: polygon(0 0, 72% 0, 100% 21%, 100% 100%, 0 100%); }
+  .paper.picture { border: 2.5px solid #fff; }
+  #card.many::before, #card.many::after { content: ""; position: absolute; inset: 0; border-radius: 10px; background: #dfe5f3; transform: rotate(-9deg); }
+  #card.many::after { transform: rotate(7deg); background: #ebeff9; }
+  #card.many .paper { z-index: 1; }
+  #count { position: absolute; z-index: 2; top: -9px; right: -11px; min-width: 23px; height: 23px; padding: 0 6px; border-radius: 12px;
+    background: #3b6cf6; color: #fff; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+  #folder { width: 88px; height: 72px; margin: -36px 0 0 -44px; filter: drop-shadow(0 0 18px rgba(170,205,255,.6)) drop-shadow(0 8px 14px rgba(8,16,48,.3)); }
+  #label { width: max-content; max-width: 230px; padding: 7px 14px; border-radius: 17px; background: var(--pill);
+    box-shadow: 0 0 26px rgba(170,205,255,.45), 0 3px 12px rgba(8,16,48,.2); text-align: center; transition: opacity .22s; }
+  #label.on { opacity: 1; }
+  #label div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #label div + div { color: var(--muted); font-weight: 500; font-size: 11.5px; }
+  #label div:empty, #count:empty { display: none; }
+</style>
+</head>
+<body>
+<canvas id="light"></canvas>
+<div id="folder"><svg viewBox="0 0 84 68" width="88" height="72"><defs><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fd0ff"/><stop offset="1" stop-color="#3f92f5"/></linearGradient></defs>
+  <path d="M4 12a7 7 0 0 1 7-7h17a7 7 0 0 1 5 2l5 5h35a7 7 0 0 1 7 7v38a7 7 0 0 1-7 7H11a7 7 0 0 1-7-7z" fill="#2f78d6"/>
+  <path d="M4 24a6 6 0 0 1 6-6h64a6 6 0 0 1 6 6v33a7 7 0 0 1-7 7H11a7 7 0 0 1-7-7z" fill="url(#f)"/>
+  <path d="M42 29v19M34 41l8 8 8-8" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity=".92"/></svg></div>
+<div id="card"><div class="paper fold" id="paper"></div><div id="count"></div></div>
+<div id="label" role="status"><div id="what"></div><div id="who"></div></div>
+<script id="glsl" type="x-shader">
+  precision highp float;
+  uniform vec2 size, way;
+  uniform float scale, time, power, middle, flash, rainbow, progress, lost;
+
+  float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+  }
+  float clouds(vec2 p) { return noise(p) * .55 + noise(p * 2.1 + 3.7) * .3 + noise(p * 4.3 + 9.1) * .15; }
+  vec3 spectrum(float h) { return clamp(.5 + .5 * cos(6.2832 * (h + vec3(0., .33, .67))), 0., 1.); }
+
+  void main() {
+    vec2 p = gl_FragCoord.xy / scale; p.y = size.y - p.y;
+    // How far from the edge, and how far along it from the middle of the light.
+    float d = way.x > .5 ? size.x - p.x : way.x < -.5 ? p.x : way.y > .5 ? size.y - p.y : p.y;
+    float deep = way.x != 0. ? size.x : size.y, span = way.x != 0. ? size.y : size.x;
+    float along = way.x != 0. ? p.y : p.x, a = along - middle;
+
+    float drift = clouds(vec2(a * .007, d * .010 - time * .22));
+    float swell = clouds(vec2(a * .0035 + 7., time * .16));
+    float high = mix(20., 175., power) * (.74 + .5 * swell) * (1. + flash * .5);
+    float wide = mix(120., 285., power) * (.88 + .24 * drift) * (1. + flash * .25);
+    float r = length(vec2(a / wide, d / high));
+
+    float core = exp(-r * r * 2.1);
+    float halo = exp(-r * 1.55) * (.72 + .5 * drift);
+    float seam = exp(-d / (2.5 + 9. * power)) * exp(-a * a / (wide * wide * 1.5));
+    float light = 1. - exp(-(core * (2.1 + flash) + halo * .78 + seam * 1.3));
+    light *= smoothstep(0., .22, power + flash);
+
+    // White where it's brightest, ice blue around it, a breath of violet and rose at the rim.
+    vec3 rim = mix(vec3(.50, .66, 1.), vec3(.86, .68, 1.), smoothstep(-.9, 1.1, sin(a * .011 + time * .35 + d * .008)));
+    vec3 tint = mix(rim, vec3(.66, .82, 1.), smoothstep(.0, .45, halo));
+    tint = mix(tint, vec3(1.), smoothstep(.06, .95, core + seam * .6));
+
+    // A faint rainbow opens as something comes through.
+    float ring = length(vec2(a, d + 46.)), radius = mix(40., 420., rainbow), band = (ring - radius) / mix(16., 46., rainbow);
+    float arc = exp(-band * band * 1.6) * sin(3.1416 * clamp(rainbow, 0., 1.)) * .36 * smoothstep(-.1, .35, d / 60. + .2);
+    vec3 bow = mix(spectrum(.02 - band * .24), vec3(1.), .3);
+
+    // Star dust, drifting up out of the light.
+    float dust = 0.;
+    for (int i = 0; i < 2; i++) {
+      float k = float(i), cell = 21. + 12. * k;
+      vec2 q = vec2(a + sin(time * .3 + d * .02) * 5., d - time * (9. + 7. * k)) / cell, id = floor(q), f = fract(q) - .5;
+      float h = hash(id + 17. * k), on = step(.60, h);
+      vec2 at = (vec2(hash(id + 3.1), hash(id + 8.7)) - .5) * .7;
+      float tw = .45 + .55 * sin(time * (1.5 + 3. * h) + h * 40.);
+      dust += on * tw * smoothstep((1.5 + .5 * k) / cell, .2 / cell, length(f - at));
+    }
+    dust *= exp(-r * .62) * smoothstep(.1, .5, power + flash) * .95;
+
+    // The transfer: a line of light that grows along the edge.
+    float line = progress > 0. ? smoothstep(progress * 190. + 6., progress * 190. - 6., abs(a)) * exp(-d / 3.) : 0.;
+    vec3 linecolor = mix(vec3(1.), vec3(1., .42, .42), lost);
+    tint = mix(tint, vec3(1., .62, .62), lost * .55 * (1. - core));
+
+    // The room goes dark around it, and everything fades out before the window ends.
+    float fade = smoothstep(deep, deep * .45, d) * smoothstep(0., 90., along) * smoothstep(0., 90., span - along);
+    float dim = .36 * clamp(power + flash * .3, 0., 1.) * exp(-r * .42) * fade;
+    vec4 c = vec4(vec3(.06, .11, .34) * dim, dim);
+    c = vec4(bow * arc + c.rgb * (1. - arc), arc + c.a * (1. - arc));
+    light *= fade;
+    c = vec4(tint * light + c.rgb * (1. - light), light + c.a * (1. - light));
+    float add = clamp(dust + line, 0., 1.) * fade;
+    c = vec4(mix(vec3(1.), linecolor, step(.01, line)) * add + c.rgb * (1. - add), add + c.a * (1. - add));
+    c.rgb += (hash(gl_FragCoord.xy + fract(time)) - .5) / 200. * c.a; // no banding
+    gl_FragColor = c;
+  }
+</script>
+<script>
+  const send = (t, v) => window.ipc.postMessage(JSON.stringify({ t, v }));
+  const $ = id => document.getElementById(id);
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const canvas = $('light');
+  // Towards the edge that leads to the other computer.
+  let way = [1, 0], W = 0, H = 0, run = 0, idle = true, last = 0, clock = 0;
+  // What the light is doing, and where it's going.
+  const now = { power: 0, middle: 0, flash: 0, rainbow: 0, progress: 0, lost: 0 }, want = { power: 0, middle: 0, progress: 0 };
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  // `off`: points from the edge. `down`: along it, from the middle of the light.
+  const at = (off, down = 0) => way[0] ? [way[0] > 0 ? innerWidth - off : off, now.middle + down] : [now.middle + down, way[1] > 0 ? innerHeight - off : off];
+
+  const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false });
+  const paint = gl && (() => {
+    const make = (kind, text) => { const s = gl.createShader(kind); gl.shaderSource(s, text); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s)); return s; };
+    const program = gl.createProgram();
+    gl.attachShader(program, make(gl.VERTEX_SHADER, 'attribute vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }'));
+    gl.attachShader(program, make(gl.FRAGMENT_SHADER, $('glsl').textContent));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.bindAttribLocation(program, 0, 'p'); gl.vertexAttribPointer(gl.getAttribLocation(program, 'p'), 2, gl.FLOAT, false, 0, 0);
+    const u = name => gl.getUniformLocation(program, name), at = {};
+    for (const n of ['size', 'way', 'scale', 'time', 'power', 'middle', 'flash', 'rainbow', 'progress', 'lost']) at[n] = u(n);
+    return k => {
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform2f(at.size, W, H); gl.uniform2f(at.way, way[0], way[1]); gl.uniform1f(at.scale, k); gl.uniform1f(at.time, clock);
+      for (const n of ['power', 'middle', 'flash', 'rainbow', 'progress', 'lost']) gl.uniform1f(at[n], now[n]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+  })();
+  // Without a graphics card (a remote desktop, say): a plain glow.
+  const g = paint ? null : canvas.getContext('2d');
+  const glow = k => {
+    g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, W, H);
+    const [x, y] = at(0), r = 40 + 200 * (now.power + now.flash * .3), c = g.createRadialGradient(x, y, 0, x, y, r), o = Math.min(1, now.power * 1.4);
+    c.addColorStop(0, `rgba(255,255,255,${o})`); c.addColorStop(.35, `rgba(190,215,255,${o * .7})`); c.addColorStop(1, 'rgba(120,160,255,0)');
+    g.fillStyle = c; g.fillRect(0, 0, W, H);
+  };
+
+  // Soft enough not to need every pixel of a Retina screen.
+  const sharp = () => Math.min(devicePixelRatio || 1, 1.5);
+  function draw(t) {
+    const dt = Math.min(.05, (t - last) / 1000), k = sharp(); last = t; clock += dt * (calm ? .25 : 1);
+    if (W !== innerWidth || H !== innerHeight) { W = innerWidth; H = innerHeight; canvas.width = W * k; canvas.height = H * k; }
+    const ease = (n, speed) => now[n] += (want[n] - now[n]) * (1 - Math.exp(-dt * speed));
+    ease('power', want.power > now.power ? 5.5 : 7); ease('middle', 12); ease('progress', 14);
+    now.flash *= Math.exp(-dt * 3.2);
+    if (now.rainbow > 0) now.rainbow = now.rainbow >= 1 ? 0 : Math.min(1, now.rainbow + dt * .85);
+    if (paint) paint(k); else glow(k);
+    place();
+    if (want.power || now.power > .004 || now.flash > .01) requestAnimationFrame(draw);
+    else { now.power = now.rainbow = 0; if (paint) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); } else g.clearRect(0, 0, W, H); idle = true; }
+  }
+  const wake = () => { if (idle) { idle = false; last = performance.now(); requestAnimationFrame(draw); } };
+
+  function begin(s) {
+    run++;
+    way = { left: [-1, 0], right: [1, 0], top: [0, -1], bottom: [0, 1] }[s.side] || [1, 0];
+    now.middle = want.middle = s.middle; now.progress = want.progress = now.lost = now.rainbow = 0;
+    for (const el of [$('card'), $('folder')]) { el.getAnimations().forEach(a => a.cancel()); el.style.opacity = 0; }
+    $('label').classList.remove('on');
+    wake();
+    return run;
+  }
+  // The words float beside the light, always inside the window.
+  let wordsAt = 104;
+  function place() {
+    const l = $('label'), w = l.offsetWidth, h = l.offsetHeight, [x, y] = at(way[0] ? 24 + w / 2 : wordsAt, way[0] ? wordsAt : 0);
+    l.style.transform = `translate(${Math.max(6, Math.min(innerWidth - w - 6, x - w / 2))}px,${Math.max(6, Math.min(innerHeight - h - 6, y - h / 2))}px)`;
+  }
+  function say(what, who = '') { $('what').textContent = what; $('who').textContent = who; place(); $('label').classList.add('on'); }
+  function dress(f) {
+    const ext = (/\.([a-z0-9]{1,5})$/i.exec(f.name || '') || [, ''])[1].toUpperCase();
+    $('paper').className = 'paper ' + (f.thumb ? 'picture' : 'fold');
+    $('paper').style.backgroundImage = f.thumb ? `url("${f.thumb}")` : '';
+    $('paper').textContent = f.thumb ? '' : ext || (f.count > 1 ? '' : 'FILE');
+    $('card').classList.toggle('many', f.count > 1);
+    $('count').textContent = f.count > 1 ? f.count : '';
+  }
+  const pose = ([x, y], scale = 1, turn = 0, sx = 1) => `translate(${x}px,${y}px) rotate(${turn}deg) scale(${scale * sx},${scale / sx})`;
+  const fly = (el, frames, ms, easing = 'linear') => { el.style.opacity = 1; return el.animate(frames, { duration: calm ? 1 : ms, easing, fill: 'forwards' }).finished.catch(() => {}); };
+  const gone = el => { el.style.opacity = 0; el.getAnimations().forEach(a => a.cancel()); };
+  async function finish(ms, message) {
+    const mine = run;
+    await wait(ms);
+    if (mine !== run) return;
+    $('label').classList.remove('on'); want.power = 0;
+    for (const el of [$('card'), $('folder')]) if (+getComputedStyle(el).opacity) el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, fill: 'forwards' });
+    await wait(700);
+    if (mine === run) send(message);
+  }
+
+  // ---- This computer sends. The closer the files get, the more light comes through.
+  let peer = '', flying = null;
+  window.offer = s => { begin(s); peer = s.peer; closer(s); };
+  window.closer = s => {
+    want.middle = s.middle; want.power = .10 + .72 * s.near * s.near * (3 - 2 * s.near); wake();
+    if (s.reachable) say('Drop to send', 'to ' + peer); else $('label').classList.remove('on');
+  };
+  window.over = on => { if (on && now.flash < .25) now.flash = .25; };
+  window.withdraw = () => finish(0, 'flight_over');
+  window.launch = f => flying = depart(f);
+  async function depart(f) {
+    const mine = ++run, turn = way[0] * 12 || 8;
+    wake(); dress(f); want.power = 1; want.progress = .02;
+    say('Sending' + (f.count > 1 ? ' ' + f.count + ' items' : '…'), f.count > 1 ? '' : f.name);
+    await fly($('card'), [
+      { transform: pose(at(f.off || 60, f.down || 0), .9), offset: 0, easing: 'cubic-bezier(.3,0,.3,1)' },
+      { transform: pose(at(96, -20), 1.1, -turn), offset: .45, easing: 'cubic-bezier(.7,0,.9,.5)' },
+      { transform: pose(at(34, -4), .7, turn * .6, way[0] ? 1.3 : .77), offset: .84, opacity: 1 },
+      { transform: pose(at(0), .1, turn), offset: 1, opacity: 0 },
+    ], 720);
+    gone($('card'));
+    if (mine === run) { now.flash = 1; now.rainbow = .01; }
+  }
+  window.progress = p => { want.progress = Math.max(.02, p); };
+  window.sent = async ok => {
+    await flying;
+    want.progress = 1; now.lost = ok ? 0 : 1;
+    say(ok ? 'Sent ✓' : 'Couldn’t send it', ok ? 'to ' + peer : 'Check the connection');
+    // It comes back out.
+    if (!ok) fly($('card'), [
+      { transform: pose(at(0), .1, way[0] * 24), offset: 0, easing: 'cubic-bezier(.1,.7,.3,1)' },
+      { transform: pose(at(104, -14), 1, -way[0] * 8), offset: .6, easing: 'ease-in-out' },
+      { transform: pose(at(94, -8), 1, 0), offset: 1 },
+    ], 560);
+    finish(ok ? 1000 : 2600, 'flight_over');
+  };
+
+  // ---- This computer receives: the light comes first, then what it brings.
+  let arrived = 0, landing = null;
+  window.arrive = async f => {
+    const mine = begin(f); peer = f.peer; arrived = performance.now(); dress(f); want.power = .95; want.progress = .02;
+    await wait(520);
+    if (mine !== run) return;
+    now.flash = .9; now.rainbow = .01;
+    say(f.count > 1 ? f.count + ' items' : f.name || 'A file', 'from ' + peer);
+    const turn = way[0] * 14 || 8;
+    landing = fly($('card'), [
+      { transform: pose(at(0), .08, turn * 1.6), opacity: 0, offset: 0, easing: 'cubic-bezier(.12,.75,.3,1)' },
+      { transform: pose(at(60, -12), .75, turn * .4), opacity: 1, offset: .25, easing: 'cubic-bezier(.2,.8,.3,1)' },
+      { transform: pose(at(168, -34), 1.14, -turn * .6), offset: .68, easing: 'cubic-bezier(.4,0,.3,1)' },
+      { transform: pose(at(152, -26), 1, 0), offset: 1 },
+    ], 980);
+  };
+  window.landed = async f => {
+    const mine = run;
+    want.progress = 1;
+    await wait(Math.max(0, 1750 - (performance.now() - arrived)));
+    await landing;
+    if (mine !== run) return;
+    dress(f);
+    say(f.count > 1 ? f.count + ' items saved' : 'Saved', 'in Downloads');
+    const spot = at(152, 46);
+    wordsAt = 132;
+    fly($('folder'), [{ transform: pose([spot[0], spot[1] + 44], .6), opacity: 0 }, { transform: pose(spot), opacity: 1 }], 300, 'cubic-bezier(.2,.9,.3,1.25)');
+    await wait(f.thumb ? 480 : 280);
+    await fly($('card'), [
+      { transform: pose(at(152, -26)), offset: 0, easing: 'cubic-bezier(.3,0,.6,1)' },
+      { transform: pose(at(152, -44), 1.05), offset: .35, easing: 'cubic-bezier(.6,0,.9,.5)' },
+      { transform: pose(at(152, 40), .22), offset: 1 },
+    ], 460);
+    gone($('card')); now.flash = Math.max(now.flash, .3);
+    $('folder').animate([{ transform: pose(spot) }, { transform: pose(spot, 1.04, 0, 1.12) }, { transform: pose(spot, 1, 0, .95) }, { transform: pose(spot) }], { duration: 340 });
+    send('flight_landed');
+    await finish(800, 'flight_over');
+    wordsAt = 104;
+  };
+  window.lost = async () => { await landing; gone($('card')); now.lost = 1; say('It didn’t make it across', 'from ' + peer); finish(2600, 'flight_over'); };
+  send('flight_ready');
+</script>
+</body>
+</html>

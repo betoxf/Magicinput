@@ -32,6 +32,14 @@ While anything is pinned, automatic edge switching and keyboard sharing by click
 
 Each choice applies to the whole group on that computer. Two mice attached to the same PC travel together. Trackpads support movement, clicks, dragging and scrolling. MagicInput sends desktop events. The other computer won't see a new Bluetooth or USB device or receive native multi-finger gestures such as pinch to zoom.
 
+## Move files, pictures and screenshots
+
+**Drag** files or folders towards the edge where the other computer is. Light comes up at the edge as you get closer. Let go at the edge, and they land in the other computer's Downloads folder, which opens with the first one selected. This also works for files on the computer you're controlling. The MagicInput icon has to be on for it.
+
+**Copy** a screenshot, a picture or files on one computer, move the pointer to the other one and paste. Together they can be up to 25 MB. Pictures paste into apps, files into Finder or Explorer. The **Clipboard** button turns this off along with copied text.
+
+The first time, macOS may ask whether MagicInput can use files in your Desktop, Documents or Downloads folder. Both computers need this version. An older one still takes dragged files, one by one.
+
 ## Pause, update and restart both computers
 
 The button at the top of the panel pauses sharing on both computers. The pointer and keyboard go home and nothing crosses over until you press play on either one. They stay connected in the meantime.

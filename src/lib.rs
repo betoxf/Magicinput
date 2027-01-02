@@ -11,6 +11,7 @@ mod net;
 #[cfg_attr(test, allow(dead_code))] // paired-core tests replace OS injection with a recording desktop
 mod platform;
 mod proto;
+mod report;
 mod service;
 mod status;
 pub mod ui;

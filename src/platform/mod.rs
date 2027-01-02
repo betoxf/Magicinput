@@ -1,10 +1,20 @@
 //! OS-specific input capture and injection. Each backend exposes the same free functions:
 //! `init`, `run_capture`, `cleanup`, `displays`, `displays_asleep`, `warp`, `grab_begin`, `grab_end`,
-//! `inject_move`, `inject_button`, `inject_wheel`, `inject_key`, `idle_ms`, `reveal`.
+//! `inject_move`, `inject_button`, `inject_wheel`, `inject_key`, `idle_ms`, `reveal`,
+//! `note_press`, `dragging_files`, `composed`.
 
 use std::sync::OnceLock;
 
 use crate::core::Core;
+
+/// Something copied, as it goes from one clipboard to the other.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Clip {
+    Text(String),
+    /// As a PNG.
+    Picture(Vec<u8>),
+    Files(Vec<std::path::PathBuf>),
+}
 
 static CORE: OnceLock<Core> = OnceLock::new();
 

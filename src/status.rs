@@ -40,6 +40,8 @@ pub struct Status {
     pub paused: bool,
     /// What the other computer says about itself. Older versions say nothing.
     pub about: Option<About>,
+    /// Where it takes files, as `address:port`.
+    pub peer_address: Option<String>,
     /// Screens of this computer and of the other one, in logical units.
     pub screens: Vec<crate::geom::Rect>,
     pub peer_screens: Vec<crate::geom::Rect>,
@@ -71,6 +73,7 @@ pub fn publish_loop(core: &crate::core::Core) {
         }
         core.set_progress(crate::update::progress());
         let mut s = core.status();
+        s.peer_address = crate::net::running().and_then(|n| n.peer_address()).map(|a| a.to_string());
         s.updated = last.updated;
         let t = now();
         if s != last || t.saturating_sub(written) >= 10 {

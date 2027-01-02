@@ -1,6 +1,6 @@
 # Security policy
 
-MagicInput sees and replays keyboard and mouse input and clipboard text between two computers, so security reports are handled privately.
+MagicInput sees and replays keyboard and mouse input, and moves clipboard contents and files between two computers, so security reports are handled privately.
 
 ## Supported versions
 
@@ -17,7 +17,8 @@ Include the MagicInput, macOS and Windows versions, your network setup, reproduc
 
 ## Security boundaries
 
-- There is no MagicInput server; the two computers talk directly.
+- There is no MagicInput server; the two computers talk directly. Update checks and downloads go to GitHub, and a note under **Report a problem** goes to bullfighterstudio.com only when someone sends it.
+- The paired computer can put files into Downloads and onto the clipboard. It can't choose another folder or overwrite anything.
 - Pairing uses a password-authenticated key exchange (symmetric SPAKE2 over Ed25519, bound to the protocol version). The pairing code is never transmitted, and recording a connection doesn't let anyone test guesses of the code offline: each connection attempt can check at most one guess.
 - Alongside it, the computers run a post-quantum key exchange (ML-KEM-768, FIPS 203, a fresh key pair for every connection). The SPAKE2 key and the ML-KEM shared secret together, through HKDF-SHA256 over the exchange transcript, are the pre-shared key of the Noise protocol (`Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s`) that encrypts everything afterwards. Without the code a device can't complete the handshake.
 - Recorded traffic stays secret even against a future quantum computer: reading it would take breaking ML-KEM as well as the elliptic-curve exchanges (SPAKE2 and X25519). Pairing itself is still authenticated with elliptic curves (SPAKE2), which protects against someone impersonating a computer today; that part isn't post-quantum, and no standard post-quantum password exchange exists yet.

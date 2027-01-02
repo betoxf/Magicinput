@@ -20,6 +20,7 @@ use crate::platform;
 #[cfg(test)]
 #[path = "core/test_platform.rs"]
 mod platform;
+use crate::platform::Clip;
 use crate::proto::{About, Button, Inputs, Link, Msg, Os, Setting, Side};
 use crate::update::{self, Progress};
 
@@ -50,6 +51,8 @@ const EDGE_GAP: f64 = 40.0;
 const AUTO_GAP: f64 = 120.0;
 /// A pause this long puts the pointer back at the start of the gap, so nudges don't add up.
 const GAP_RESET: Duration = Duration::from_millis(300);
+/// How close (points) dragged files have to get to the edge for the light to come up there.
+pub const DRAG_REACH: f64 = 320.0;
 /// Give the user time to move away from the edge after an emergency return.
 const RECOVERY_PAUSE: Duration = Duration::from_secs(2);
 /// The other computer sends something at least every second. After this long without a word it
@@ -164,6 +167,9 @@ struct State {
     local_motion: (f64, f64),
     local_motion_at: Instant,
     local_buttons: HashSet<Button>,
+    /// The left button is held close to the edge, and when we last looked for files there.
+    drag_near: bool,
+    drag_looked: Instant,
     // A press stays with the computer that received it, even when routing changes.
     local_keys: HashSet<u16>,
     pins: Pins,
@@ -258,6 +264,8 @@ impl Core {
                 local_motion: (0.0, 0.0),
                 local_motion_at: long_ago,
                 local_buttons: HashSet::new(),
+                drag_near: false,
+                drag_looked: long_ago,
                 local_keys: HashSet::new(),
                 pins: Pins::default(),
                 forwarded_keys: HashSet::new(),
@@ -366,6 +374,7 @@ impl Core {
         }
         if let LocalEvent::Button { button, down: false } = ev {
             if st.local_buttons.remove(&button) {
+                self.let_go(&mut st);
                 return false;
             }
             if st.pins.forwarded_buttons.remove(&button) && !st.pins.sending.pointer {
@@ -397,6 +406,7 @@ impl Core {
         }
         if let LocalEvent::Button { button, down: true } = ev {
             st.local_buttons.insert(button);
+            platform::note_press();
         }
         if st.pins.active() {
             // Local pointing devices and the pinned pointer share the target cursor.
@@ -412,6 +422,9 @@ impl Core {
                 match ev {
                     LocalEvent::Button { down: true, .. } => self.claim_keyboard(&mut st),
                     LocalEvent::Move { x, y, dx, dy } => {
+                        if st.local_buttons.contains(&Button::Left) {
+                            self.held_at(&mut st, x, y);
+                        }
                         // Using this computer's own mouse again brings its keyboard back too, but
                         // not a palm on the trackpad mid-key.
                         if st.keys_to_peer && st.forwarded_keys.is_empty() && deliberate_motion(&mut st, dx, dy) {
@@ -704,6 +717,9 @@ impl Core {
                     self.sync_clipboard(&mut st, None);
                 } else {
                     st.cur = next;
+                    if st.injected_buttons.contains(&Button::Left) {
+                        self.held_at(&mut st, next.0, next.1);
+                    }
                     let moved = platform::inject_move(next.0, next.1, dx, dy);
                     if blocked_motion(&mut st.blocked_since, moved, Instant::now()) {
                         self.recover(&mut st, "target blocked pointer movement");
@@ -713,8 +729,11 @@ impl Core {
             Msg::Button { button, down } if mode == CONTROLLED || st.pins.receiving.pointer => {
                 if down {
                     st.injected_buttons.insert(button);
+                    platform::note_press();
                 } else if !st.injected_buttons.remove(&button) {
                     return;
+                } else {
+                    self.let_go(&mut st);
                 }
                 platform::inject_button(button, down, st.cur.0, st.cur.1);
             }
@@ -761,6 +780,7 @@ impl Core {
                     save_shared(&theirs);
                 }
             }
+            Msg::Link(Link::Carry(_)) => {} // only on a file connection
             Msg::Link(link @ (Link::Update | Link::Restart)) => {
                 info!("The other computer asked for an update");
                 update::spawn(link == Link::Restart);
@@ -1128,23 +1148,24 @@ impl Core {
         st.clipboard_generation += 1;
         let generation = st.clipboard_generation;
         let core = platform::core();
-        std::thread::spawn(move || core.transfer_clipboard(generation, incoming, platform::clipboard::read, platform::clipboard::write));
+        std::thread::spawn(move || core.transfer_clipboard(generation, incoming.map(Clip::Text), platform::clipboard::read, platform::clipboard::write));
     }
 
     fn transfer_clipboard(
         &self,
         generation: u64,
-        incoming: Option<String>,
-        mut read: impl FnMut(Option<u64>) -> Option<(u64, String)>,
-        write: impl FnOnce(&str, &dyn Fn() -> bool) -> Option<u64>,
+        incoming: Option<Clip>,
+        mut read: impl FnMut(Option<u64>) -> Option<(u64, Clip)>,
+        write: impl FnOnce(&Clip, &dyn Fn() -> bool) -> Option<u64>,
     ) {
         let current = || self.st.lock().unwrap().clipboard_generation == generation;
-        if let Some(text) = incoming {
+        let fits = |clip: &Clip| !matches!(clip, Clip::Text(t) if t.is_empty() || t.len() > MAX_CLIPBOARD);
+        if let Some(clip) = incoming {
             let _io = self.clipboard_io.lock().unwrap();
-            if !current() || text.is_empty() || text.len() > MAX_CLIPBOARD {
+            if !current() || !fits(&clip) {
                 return;
             }
-            let Some(revision) = write(&text, &current) else {
+            let Some(revision) = write(&clip, &current) else {
                 log::debug!("Clipboard write skipped or unavailable");
                 return;
             };
@@ -1165,13 +1186,84 @@ impl Core {
                 drop(st);
                 read(last)
             };
-            let Some((revision, text)) = read_after_copy(sample, current, std::thread::sleep, cfg!(windows)) else { return };
+            let Some((revision, clip)) = read_after_copy(sample, current, std::thread::sleep, cfg!(windows)) else { return };
             let mut st = self.st.lock().unwrap();
-            if st.clipboard_generation != generation || text.is_empty() || text.len() > MAX_CLIPBOARD {
+            if st.clipboard_generation != generation || !fits(&clip) {
                 return;
             }
-            st.send(Msg::Clipboard { text });
             st.last_clipboard = Some(revision);
+            match clip {
+                Clip::Text(text) => st.send(Msg::Clipboard { text }),
+                // Too big for the connection that carries the pointer. An older version
+                // wouldn't know what to do with them.
+                clip if st.about.is_some() => {
+                    drop(st);
+                    match crate::net::running().map(|net| net.send_copied(clip)) {
+                        Some(Ok(true)) => info!("The copied picture or files came along"),
+                        Some(Err(e)) => info!("The copied picture or files stay here: {e}"),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn shares_clipboard(&self) -> bool {
+        self.cfg.read().unwrap().clipboard
+    }
+
+    /// A copied picture or copied files have arrived. `before`: the clipboard's revision when
+    /// they set out, so something copied here since then isn't lost.
+    pub fn clip_arrived(&self, clip: &Clip, before: Option<u64>) {
+        let _io = self.clipboard_io.lock().unwrap();
+        let wanted = || self.shares_clipboard() && !self.paused() && platform::clipboard::revision() == before;
+        if let Some(revision) = platform::clipboard::write(clip, &wanted) {
+            self.st.lock().unwrap().last_clipboard = Some(revision);
+        }
+    }
+
+    /// The side of this computer's screens where the other one is.
+    pub fn peer_side(&self) -> Option<Side> {
+        let st = self.st.lock().unwrap();
+        st.placement.map(|p| p.side).or(st.side)
+    }
+
+    /// The left button is held down and the pointer is here. Close to the edge that leads to the
+    /// other computer, someone dragging files is shown where to let go of them.
+    fn held_at(&self, st: &mut State, x: f64, y: f64) {
+        if st.peer.is_none() || self.paused() {
+            return;
+        }
+        self.refresh_displays(st);
+        let k = platform::pointer_scale();
+        let sides: &[Side] = match st.placement.map(|p| p.side).or(st.side) {
+            Some(side) => &[side],
+            None => &[Side::Left, Side::Right],
+        };
+        let touches = |s: Side| st.placement.is_none_or(|p| p.contains(geom::along(x, y, s)));
+        let reach = if st.drag_near { DRAG_REACH * 1.25 } else { DRAG_REACH };
+        let near = sides.iter().find_map(|&s| Some((s, geom::near_edge(&st.displays, x, y, s, reach * k)?)).filter(|_| touches(s)));
+        match near {
+            // The drag itself starts a few points after the press, so look again now and then.
+            Some((side, display)) if st.drag_looked.elapsed() > Duration::from_millis(40) => {
+                st.drag_near = true;
+                st.drag_looked = Instant::now();
+                std::thread::spawn(move || {
+                    if platform::dragging_files() {
+                        crate::ui::files_near_edge(side, (x, y), display);
+                    }
+                });
+            }
+            None if st.drag_near => self.let_go(st),
+            _ => {}
+        }
+    }
+
+    /// The button is up again, or the pointer is away from the edge.
+    fn let_go(&self, st: &mut State) {
+        if std::mem::take(&mut st.drag_near) {
+            std::thread::spawn(crate::ui::files_gone);
         }
     }
 }
@@ -1563,18 +1655,18 @@ mod tests {
     fn clipboard_skips_remote_offers_and_resends_a_new_copy_of_identical_text() {
         let (core, rx) = connected(true);
         let generation = core.st.lock().unwrap().clipboard_generation;
-        let incoming = Some("PC".to_string());
+        let incoming = Some(Clip::Text("PC".into()));
         core.transfer_clipboard(generation, incoming.clone(), |_| unreachable!(), |_, _| None);
         assert!(core.st.lock().unwrap().last_clipboard.is_none());
         assert!(rx.try_recv().is_err());
 
         core.transfer_clipboard(generation, incoming, |_| unreachable!(), |text, current| {
-            assert!(current() && text == "PC");
+            assert!(current() && *text == Clip::Text("PC".into()));
             Some(40)
         });
         for revision in [40, 41, 42] {
             core.transfer_clipboard(generation, None, |last| {
-                (last != Some(revision)).then(|| (revision, "PC".into()))
+                (last != Some(revision)).then(|| (revision, Clip::Text("PC".into())))
             }, |_, _| unreachable!());
         }
         // The received copy is never echoed. Both explicit copies are delivered.
@@ -1604,10 +1696,10 @@ mod tests {
         core.mode.store(CONTROLLED, Ordering::SeqCst);
         core.transfer_clipboard(generation, None, |_| {
             core.on_remote(Msg::Leave { ratio: 0.5, edge: false });
-            Some((12, "late".into()))
+            Some((12, Clip::Text("late".into())))
         }, |_, _| unreachable!());
         assert!(rx.try_recv().is_err());
-        core.transfer_clipboard(generation, Some("stale".into()), |_| unreachable!(), |_, _| unreachable!());
+        core.transfer_clipboard(generation, Some(Clip::Text("stale".into())), |_| unreachable!(), |_, _| unreachable!());
 
         let before_disable = core.st.lock().unwrap().clipboard_generation;
         let mut cfg = core.cfg.read().unwrap().clone();
@@ -1616,7 +1708,7 @@ mod tests {
         core.transfer_clipboard(before_disable, None, |_| unreachable!(), |_, _| unreachable!());
         let before_disconnect = core.st.lock().unwrap().clipboard_generation;
         core.on_disconnect();
-        core.transfer_clipboard(before_disconnect, Some("late".into()), |_| unreachable!(), |_, _| unreachable!());
+        core.transfer_clipboard(before_disconnect, Some(Clip::Text("late".into())), |_| unreachable!(), |_, _| unreachable!());
     }
 
     #[test]

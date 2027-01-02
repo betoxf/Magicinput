@@ -111,6 +111,24 @@ pub enum Link {
     Update,
     /// Install it and restart.
     Restart,
+    /// Opens a file connection, instead of a hello. The files follow as `Data`, one after another.
+    Carry(Carry),
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Carry {
+    pub purpose: Purpose,
+    /// Relative names, with `/` between folders, and sizes.
+    pub files: Vec<(String, u64)>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// Dragged over the edge: they go to Downloads and are shown there.
+    Drop,
+    /// Copied: they go onto the clipboard.
+    CopiedFiles,
+    CopiedPicture,
 }
 
 /// Scroll amounts use the Windows convention: 120 units = one wheel notch,

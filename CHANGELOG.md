@@ -6,7 +6,9 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 ### Added
 
-- **Report a problem**, at the bottom of the panel and in the menu bar / tray menu, opens a GitHub bug report with your MagicInput and system versions filled in. Nothing else (names, pairing code, logs) goes into the link.
+- **Drag files to the other computer.** Drag them towards the edge that leads there: light comes up as you get closer. Let go, and they fly across to Downloads, which opens with the file selected. Works in both directions, with folders, and while one computer controls the other.
+- **Copied pictures, screenshots and files** come along when the pointer crosses, like text, up to 25 MB. Bigger ones can be dragged.
+- **Report a problem**, at the bottom of the panel and in the menu bar / tray menu, sends a short note to Bullfighter Studio. No account needed, and an email address only if you'd like an answer. It carries the MagicInput and system versions, and nothing else (no names, pairing code or logs). GitHub is still one click away.
 - **Update both** downloads a new version on both computers while you keep working. **Restart both** then switches them over, and they reconnect by themselves. Either computer can start it, and each one downloads and verifies its own copy. A Mac update must carry the same Developer ID signature, and a Windows one must match the release's checksum.
 - **Pause** replaces the power button while MagicInput runs. It pauses both computers, and either one resumes them. To stop MagicInput from starting at login, right-click its icon.
 - Pause, clipboard, the ⌘/Ctrl swap and the update settings are now shared: changing one changes it on both computers.

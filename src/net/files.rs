@@ -1,0 +1,364 @@
+//! Files and pictures between the two computers: dragged over the edge, or copied here and
+//! pasted there. Each batch gets a connection of its own, opened with `Link::Carry` instead of
+//! a hello, so it never holds up the pointer.
+
+use std::collections::HashSet;
+
+use super::*;
+use crate::platform::Clip;
+use crate::proto::{Carry, Link, Purpose};
+use crate::ui::Panel;
+
+/// Copies travel as soon as the pointer crosses, whether they get pasted or not. Anything
+/// bigger has to be dragged.
+pub const MAX_COPY: u64 = 25 << 20;
+const MAX_FILES: usize = 500;
+
+enum Source {
+    File(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+/// What travels together. Names are relative, with `/` between folders.
+pub struct Batch(Vec<(String, u64, Source)>);
+
+impl Batch {
+    /// Files, and folders with everything in them.
+    pub fn of_files(paths: &[PathBuf], max: Option<u64>) -> Res<Batch> {
+        let mut batch = Batch(Vec::new());
+        let mut names = HashSet::new();
+        for path in paths {
+            let name = path.file_name().and_then(|n| n.to_str()).ok_or("a file name isn't text")?;
+            // Two files from different folders can share a name.
+            let name = &crate::platform::composed(name);
+            let mut unique = name.clone();
+            let mut n = 2;
+            while !names.insert(unique.clone()) {
+                unique = numbered(name, n);
+                n += 1;
+            }
+            batch.add(path, unique, max)?;
+        }
+        if batch.0.is_empty() { Err("nothing to send".into()) } else { Ok(batch) }
+    }
+
+    pub fn of_picture(png: Vec<u8>) -> Batch {
+        Batch(vec![("Picture.png".into(), png.len() as u64, Source::Bytes(png))])
+    }
+
+    fn add(&mut self, path: &Path, name: String, max: Option<u64>) -> Res<()> {
+        let meta = std::fs::metadata(path)?;
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                // A link inside a folder could lead anywhere, even back into it.
+                if let Some(child) = entry.file_name().to_str().filter(|_| entry.file_type().is_ok_and(|t| !t.is_symlink())) {
+                    self.add(&entry.path(), format!("{name}/{}", crate::platform::composed(child)), max)?;
+                }
+            }
+            return Ok(());
+        }
+        self.0.push((name, meta.len(), Source::File(path.into())));
+        if self.0.len() > MAX_FILES {
+            return Err(format!("more than {MAX_FILES} files").into());
+        }
+        if max.is_some_and(|m| self.size() > m) {
+            return Err("too big to copy across".into());
+        }
+        Ok(())
+    }
+
+    pub fn size(&self) -> u64 {
+        self.0.iter().map(|f| f.1).sum()
+    }
+}
+
+/// Send a batch to the other computer. `linked`: it's on 0.12 or later; an older one takes
+/// dropped files one by one, like AirDrops. Returns whether it has all of them.
+pub fn send(addr: SocketAddr, code: &str, purpose: Purpose, batch: Batch, linked: bool, progress: &mut dyn FnMut(f64)) -> Res<bool> {
+    let connect = || -> Res<(TcpStream, TransportState)> {
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(FILE_TIMEOUT))?;
+        stream.set_write_timeout(Some(FILE_TIMEOUT))?;
+        let mut noise = secure(&mut stream, code, true)?;
+        match read_msg(&mut stream, &mut noise)? {
+            Msg::Hello { version: PROTOCOL_VERSION, .. } => Ok((stream, noise)),
+            _ => Err("expected hello".into()),
+        }
+    };
+    if !linked {
+        if purpose != Purpose::Drop {
+            return Ok(false);
+        }
+        let count = batch.0.len() as f64;
+        for (i, (_, _, source)) in batch.0.into_iter().enumerate() {
+            let Source::File(path) = source else { continue };
+            let (mut stream, mut noise) = connect()?;
+            if !offer_file(&mut stream, &mut noise, &path, true, 0)? {
+                return Ok(false);
+            }
+            progress((i + 1) as f64 / count);
+        }
+        return Ok(true);
+    }
+    let (mut stream, mut noise) = connect()?;
+    carry(&mut stream, &mut noise, purpose, batch, progress)
+}
+
+fn carry(stream: &mut TcpStream, noise: &mut TransportState, purpose: Purpose, batch: Batch, progress: &mut dyn FnMut(f64)) -> Res<bool> {
+    let total = batch.size().max(1) as f64;
+    let files = batch.0.iter().map(|(name, size, _)| (name.clone(), *size)).collect();
+    write_msg(stream, noise, &Msg::Link(Link::Carry(Carry { purpose, files })))?;
+    let Msg::Answer { accept } = read_msg(stream, noise)? else {
+        return Err("expected an answer".into());
+    };
+    if !accept {
+        return Ok(false);
+    }
+    let (mut sent, mut buf) = (0u64, vec![0u8; CHUNK]);
+    for (name, size, source) in batch.0 {
+        let mut reader: Box<dyn Read> = match source {
+            Source::File(path) => Box::new(File::open(path)?),
+            Source::Bytes(bytes) => Box::new(std::io::Cursor::new(bytes)),
+        };
+        let mut left = size;
+        while left > 0 {
+            let most = buf.len().min(left as usize);
+            let n = reader.read(&mut buf[..most])?;
+            if n == 0 {
+                return Err(format!("{name} changed while it was being sent").into());
+            }
+            write_msg(stream, noise, &Msg::Data(buf[..n].to_vec()))?;
+            left -= n as u64;
+            sent += n as u64;
+            progress(sent as f64 / total);
+        }
+    }
+    match read_msg(stream, noise)? {
+        Msg::Received => Ok(true),
+        _ => Err("expected a receipt".into()),
+    }
+}
+
+/// The other computer brings something.
+pub(super) fn receive(stream: &mut TcpStream, noise: &mut TransportState, carry: Carry, core: &'static Core) -> Res<()> {
+    stream.set_read_timeout(Some(FILE_TIMEOUT))?;
+    stream.set_write_timeout(Some(FILE_TIMEOUT))?;
+    let size: u64 = carry.files.iter().map(|f| f.1).sum();
+    let copied = carry.purpose != Purpose::Drop;
+    let accept = !core.paused() && carry.files.len() <= MAX_FILES && (!copied || (core.shares_clipboard() && size <= MAX_COPY));
+    write_msg(stream, noise, &Msg::Answer { accept })?;
+    if !accept {
+        return Ok(());
+    }
+    if copied {
+        let before = crate::platform::clipboard::revision();
+        let dir = copies_folder()?;
+        let paths = save(stream, noise, &carry.files, &dir, &mut |_| {})?;
+        let clip = match carry.purpose {
+            Purpose::CopiedPicture => Clip::Picture(std::fs::read(paths.first().ok_or("no picture")?)?),
+            _ => Clip::Files(paths),
+        };
+        core.clip_arrived(&clip, before);
+        return Ok(());
+    }
+    let dir = directories::UserDirs::new().and_then(|d| d.download_dir().map(Path::to_path_buf)).ok_or("no Downloads folder")?;
+    let mut panel = Panel::connect();
+    let names: Vec<&str> = carry.files.iter().map(|f| f.0.split('/').next().unwrap_or_default()).collect();
+    panel.say(&serde_json::json!({ "t": "arriving", "name": names.first(), "count": names.iter().collect::<HashSet<_>>().len(), "side": core.peer_side() }));
+    let saved = save(stream, noise, &carry.files, &dir, &mut |p| {
+        panel.say(&serde_json::json!({ "t": "progress", "v": p }));
+    });
+    match saved {
+        Ok(paths) => {
+            info!("Saved {} dropped here to Downloads", if paths.len() == 1 { "1 item".into() } else { format!("{} items", paths.len()) });
+            // The panel shows it landing, then opens the folder.
+            if !panel.say(&serde_json::json!({ "t": "landed", "paths": paths }))
+                && let Some(path) = paths.first()
+            {
+                crate::platform::reveal(path);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            panel.say(&serde_json::json!({ "t": "lost" }));
+            Err(e)
+        }
+    }
+}
+
+/// Save a batch into `dir`, each top item under a free name, and confirm. Everything lands at
+/// once: nothing is left behind if the transfer breaks off.
+fn save(stream: &mut TcpStream, noise: &mut TransportState, files: &[(String, u64)], dir: &Path, progress: &mut dyn FnMut(f64)) -> Res<Vec<PathBuf>> {
+    let part = dir.join(format!(".{}.magicinput", crate::config::new_id()));
+    std::fs::create_dir_all(&part)?;
+    let saved = (|| -> Res<Vec<PathBuf>> {
+        let total = files.iter().map(|f| f.1).sum::<u64>().max(1) as f64;
+        let (mut got, mut tops) = (0u64, Vec::new());
+        for (name, size) in files {
+            let parts: Vec<String> = name.split('/').map(safe_name).collect();
+            if !tops.contains(&parts[0]) {
+                tops.push(parts[0].clone());
+            }
+            let path = parts.iter().fold(part.clone(), |p, n| p.join(n));
+            std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
+            let mut file = File::create_new(&path)?;
+            let mut left = *size;
+            while left > 0 {
+                let Msg::Data(d) = read_msg(stream, noise)? else {
+                    return Err("expected file data".into());
+                };
+                left = left.checked_sub(d.len() as u64).ok_or("more data than announced")?;
+                file.write_all(&d)?;
+                got += d.len() as u64;
+                progress(got as f64 / total);
+            }
+        }
+        let mut paths = Vec::new();
+        for top in tops {
+            let dest = free_path(dir, &top);
+            std::fs::rename(part.join(&top), &dest)?;
+            paths.push(dest);
+        }
+        write_msg(stream, noise, &Msg::Received)?;
+        Ok(paths)
+    })();
+    let _ = std::fs::remove_dir_all(&part);
+    saved
+}
+
+/// Where copied files wait to be pasted. The last few copies stay, in case one is being pasted
+/// while the next arrives.
+fn copies_folder() -> Res<PathBuf> {
+    let all = directories::ProjectDirs::from("", "", "magicinput").ok_or("no cache folder")?.cache_dir().join("copied");
+    let mut old: Vec<PathBuf> = std::fs::read_dir(&all).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    old.sort();
+    for dir in old.iter().rev().skip(2) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let dir = all.join(format!("{:015}", crate::config::now_ms()));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+impl Net {
+    /// Where the other computer takes file connections, while connected.
+    pub fn peer_address(&self) -> Option<SocketAddr> {
+        let active = self.active.lock().unwrap();
+        let a = active.as_ref()?;
+        let found = self.found.lock().unwrap().get(&a.peer_id).map(|f| f.port);
+        let cfg = self.cfg.read().unwrap();
+        // A fixed address can name a port, too.
+        let fixed = || cfg.peer_addr.as_ref()?.rsplit_once(':')?.1.parse().ok();
+        Some(SocketAddr::new(a.stream.peer_addr().ok()?.ip(), found.or_else(fixed).unwrap_or(cfg.port)))
+    }
+
+    /// Bring a copied picture or copied files along to the other computer's clipboard.
+    pub fn send_copied(&self, clip: Clip) -> Res<bool> {
+        let (purpose, batch) = match clip {
+            Clip::Picture(png) if png.len() as u64 <= MAX_COPY => (Purpose::CopiedPicture, Batch::of_picture(png)),
+            Clip::Files(paths) => (Purpose::CopiedFiles, Batch::of_files(&paths, Some(MAX_COPY))?),
+            _ => return Err("too big to copy across".into()),
+        };
+        let addr = self.peer_address().ok_or("not connected")?;
+        let code = self.cfg.read().unwrap().code.clone();
+        send(addr, &code, purpose, batch, true, &mut |_| {})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::tests::pair;
+
+    fn folder() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("magicinput-{}", crate::config::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    /// Carry a batch from one end of a paired connection to a folder on the other.
+    fn carried(batch: Batch, dir: &Path) -> (Res<bool>, Res<Vec<PathBuf>>, Vec<f64>) {
+        let (a, b, mut sa, mut sb) = pair("KGN7-8A2P", "KGN7-8A2P");
+        let (mut a, mut b) = (a.unwrap(), b.unwrap());
+        let sender = thread::spawn(move || {
+            let mut seen = Vec::new();
+            let sent = carry(&mut sa, &mut a, Purpose::Drop, batch, &mut |p| seen.push(p));
+            (sent, seen)
+        });
+        let Msg::Link(Link::Carry(c)) = read_msg(&mut sb, &mut b).unwrap() else { panic!("expected files") };
+        write_msg(&mut sb, &mut b, &Msg::Answer { accept: true }).unwrap();
+        let saved = save(&mut sb, &mut b, &c.files, dir, &mut |_| {});
+        drop((sb, b));
+        let (sent, seen) = sender.join().unwrap();
+        (sent, saved, seen)
+    }
+
+    #[test]
+    fn files_and_folders_arrive_together_under_free_names() {
+        let (from, to) = (folder(), folder());
+        let big = vec![7u8; CHUNK * 2 + 5];
+        std::fs::write(from.join("shot.png"), &big).unwrap();
+        std::fs::create_dir_all(from.join("Trip/day 1")).unwrap();
+        std::fs::write(from.join("Trip/day 1/shot.png"), "nested").unwrap();
+        std::fs::write(from.join("Trip/empty.txt"), "").unwrap();
+        std::fs::write(to.join("shot.png"), "already here").unwrap();
+        let paths = [from.join("shot.png"), from.join("Trip"), from.join("Trip/day 1/shot.png")];
+        let (sent, saved, seen) = carried(Batch::of_files(&paths, None).unwrap(), &to);
+        assert!(sent.unwrap());
+        let mut names: Vec<String> = saved.unwrap().iter().map(|p| p.file_name().unwrap().to_str().unwrap().into()).collect();
+        names.sort();
+        assert_eq!(names, ["Trip", "shot (2) (2).png", "shot (2).png"], "nothing here is overwritten");
+        assert_eq!(std::fs::read(to.join("shot.png")).unwrap(), b"already here");
+        assert_eq!(std::fs::read(to.join("Trip/day 1/shot.png")).unwrap(), b"nested");
+        assert_eq!(std::fs::read(to.join("Trip/empty.txt")).unwrap(), b"");
+        assert_eq!(std::fs::read(to.join("shot (2).png")).unwrap(), big);
+        assert!(seen.windows(2).all(|w| w[0] <= w[1]) && seen.last() == Some(&1.0));
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 4, "no leftovers");
+        for dir in [from, to] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_batch_cannot_reach_outside_the_folder() {
+        let (from, to) = (folder(), folder());
+        std::fs::write(from.join("a"), "x").unwrap();
+        for evil in ["../../escaped", "/etc/escaped", r"..\..\escaped", "C:/escaped"] {
+            let batch = Batch(vec![(evil.into(), 1, Source::File(from.join("a")))]);
+            for path in carried(batch, &to).1.unwrap() {
+                assert_eq!(path.parent(), Some(to.as_path()), "{evil}");
+            }
+        }
+        assert!(!to.parent().unwrap().join("escaped").exists());
+        for dir in [from, to] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_broken_transfer_leaves_nothing() {
+        let (from, to) = (folder(), folder());
+        std::fs::write(from.join("a"), "abc").unwrap();
+        // It shrank after its size was announced.
+        let (sent, saved, _) = carried(Batch(vec![("a".into(), 10, Source::File(from.join("a")))]), &to);
+        assert!(sent.is_err() && saved.is_err());
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+        for dir in [from, to] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_small_copies_travel_by_themselves() {
+        let dir = folder();
+        std::fs::write(dir.join("a"), vec![0; 600]).unwrap();
+        std::fs::write(dir.join("b"), vec![0; 600]).unwrap();
+        assert!(Batch::of_files(&[dir.join("a")], Some(1000)).is_ok());
+        assert!(Batch::of_files(&[dir.join("a"), dir.join("b")], Some(1000)).is_err());
+        assert!(Batch::of_files(&[dir.join("a"), dir.join("b")], None).is_ok());
+        assert!(Batch::of_files(&[dir.join("missing")], None).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
