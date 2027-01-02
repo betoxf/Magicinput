@@ -71,7 +71,7 @@ Bring the pointer home with **Control + Option + Esc** on Mac or **Ctrl + Alt + 
 - **[Pin inputs](docs/USAGE.md#pin-inputs)** lets you leave a mouse plugged into your PC and use it only on your Mac, or use your Mac trackpad and keyboard only on Windows. Open **Inputs** on the computer they're attached to. Both computers need a build with this feature.
 - **Two Macs** keep their usual shortcuts. If Universal Control competes for the same edge, turn off pointer sharing in **System Settings → Displays → Advanced** on both Macs.
 - **Mac and Windows** translate ⌘ to Ctrl for shortcuts such as copy and paste. Toggle **⌘ as Ctrl** to change this. When you control the PC, files AirDropped to your Mac can continue to the PC’s Downloads folder.
-- **[Universal Clipboard](docs/USAGE.md#copying-from-an-iphone-or-ipad)** stays available for iPhone and iPad pastes. MagicInput leaves items marked as remote on the Mac clipboard alone.
+- **[iPhone and iPad](docs/USAGE.md#copy-and-paste-with-an-iphone-or-ipad)** work with the PC, too, through the Mac. Copy on one and paste on the other, or AirDrop files either way.
 - **Displays** includes Sidecar iPads. Private UCU desktops stay outside the pointer path. **Show agents** lists them separately under **Agents UCU**.
 - **Offline** means MagicInput can’t reach the other computer. Make sure both computers are awake and on the same subnet. A VPN or guest network can prevent discovery. [Troubleshooting](docs/AI_SETUP.md#troubleshooting)
 - **Drag files to the edge** and they fly to the other computer's Downloads. Copied pictures, screenshots and files come along like text, up to 25 MB.

@@ -624,6 +624,30 @@ pub fn composed(name: &str) -> String {
     objc2_foundation::NSString::from_str(name).precomposedStringWithCanonicalMapping().to_string()
 }
 
+/// Open AirDrop's own window to choose who gets these files. Only on the main thread.
+pub fn airdrop(paths: &[std::path::PathBuf]) -> bool {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{NSApplication, NSSharingService, NSSharingServiceNameSendViaAirDrop};
+    use objc2_foundation::{NSArray, NSString, NSURL};
+    thread_local! {
+        // It has to outlive its window.
+        static SERVICE: std::cell::RefCell<Option<Retained<NSSharingService>>> = const { std::cell::RefCell::new(None) };
+    }
+    let Some(main) = objc2::MainThreadMarker::new() else { return false };
+    let Some(service) = NSSharingService::sharingServiceNamed(unsafe { NSSharingServiceNameSendViaAirDrop }) else { return false };
+    let files: Vec<Retained<AnyObject>> = paths.iter().map(|p| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy())).into()).collect();
+    let files = NSArray::from_retained_slice(&files);
+    if !unsafe { service.canPerformWithItems(Some(&files)) } {
+        return false;
+    }
+    #[allow(deprecated)] // the panel is no regular app, and the window would open behind others
+    NSApplication::sharedApplication(main).activateIgnoringOtherApps(true);
+    unsafe { service.performWithItems(&files) };
+    SERVICE.set(Some(service));
+    true
+}
+
 /// Show a file in Finder.
 pub fn reveal(path: &std::path::Path) {
     let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();

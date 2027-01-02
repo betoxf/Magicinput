@@ -168,7 +168,7 @@ pub(super) fn receive(stream: &mut TcpStream, noise: &mut TransportState, carry:
         let dir = crate::shot::own_folder();
         std::fs::create_dir_all(&dir)?;
         let paths = save(stream, noise, &carry.files, &dir, &mut |_| {})?;
-        panel.say(&serde_json::json!({ "t": "shot", "path": paths.first() }));
+        panel.say(&serde_json::json!({ "t": "shot", "kind": "screenshot", "paths": paths }));
         return Ok(());
     }
     let dir = directories::UserDirs::new().and_then(|d| d.download_dir().map(Path::to_path_buf)).ok_or("no Downloads folder")?;

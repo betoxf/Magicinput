@@ -13,12 +13,22 @@
   #shot img, #shot .film { display: block; max-width: 190px; max-height: 140px; min-width: 60px; min-height: 40px; border-radius: 5.5px; object-fit: cover; }
   #shot .film { width: 170px; height: 104px; background: linear-gradient(150deg, #39405e, #14172a); }
   #play { position: absolute; inset: 0; margin: auto; width: 38px; height: 38px; filter: drop-shadow(0 1px 4px rgba(0,0,0,.45)); }
+  /* A file without a picture. */
+  #file { box-sizing: border-box; width: 150px; height: 104px; padding: 14px 10px 0; border-radius: 5.5px; background: linear-gradient(160deg, #fff, #e6ebf7); color: #3a4358; text-align: center; font: 11px -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif; }
+  #file b { display: block; font-size: 17px; letter-spacing: .03em; margin-bottom: 5px; }
+  #file span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #count { position: absolute; top: -7px; left: -7px; min-width: 20px; height: 20px; box-sizing: border-box; padding: 0 6px; border-radius: 10px; background: #111114; color: #fff; text-align: center; font: 600 11px/20px -apple-system, "Segoe UI", sans-serif; }
+  /* On a screenshot it shows up with the pointer, so that it looks like any other until then. */
+  #give { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); padding: 0 13px; height: 26px; border: 0; border-radius: 13px; background: rgba(20,20,24,.78); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: #fff; font: 600 12px/26px -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif; white-space: nowrap; transition: opacity .16s, background .16s; }
+  #give:hover { background: rgba(20,20,24,.94); } #give:disabled { background: rgba(20,20,24,.62); }
+  #shot.quiet:not(:hover) #give { opacity: 0; }
   [hidden] { display: none !important; }
   @media (prefers-color-scheme: dark) { #shot { background: #f2f2f4; } }
 </style>
 </head>
 <body>
 <div id="shot" title="Click to open, or drag it anywhere"><img id="picture" alt="Screenshot" draggable="false" hidden><div class="film" id="film" hidden></div>
+  <div id="file" hidden><b id="kind"></b><span id="name"></span></div><div id="count" hidden></div><button id="give" hidden></button>
   <svg id="play" viewBox="0 0 38 38" hidden><circle cx="19" cy="19" r="19" fill="rgba(0,0,0,.45)"/><path d="M15 11.5v15l12-7.5z" fill="#fff"/></svg></div>
 <script>
   const send = (t, v) => window.ipc.postMessage(JSON.stringify({ t, v }));
@@ -37,7 +47,10 @@
   window.arrive = async s => {
     run++; x = 0; drag = null; lifted = false; clearTimeout(leaving); shot.style.visibility = '';
     shot.getAnimations().forEach(a => a.cancel());
-    picture.hidden = !s.thumb; film.hidden = !!s.thumb; play.hidden = !s.video;
+    picture.hidden = !s.thumb; film.hidden = !!s.thumb || !s.video; file.hidden = !!s.thumb || s.video; play.hidden = !s.video;
+    kind.textContent = (/\.([a-z0-9]{1,5})$/i.exec(s.name || '') || [, 'File'])[1].toUpperCase(); document.getElementById('name').textContent = s.name || '';
+    count.hidden = !(s.count > 1); count.textContent = s.count;
+    give.hidden = !s.button; give.disabled = false; give.textContent = s.button || ''; shot.classList.toggle('quiet', !!s.quiet);
     if (s.thumb) { picture.src = s.thumb; await picture.decode().catch(() => {}); }
     send('shot_fits', [shot.offsetWidth + 60, shot.offsetHeight + 50]);
   };
@@ -47,6 +60,13 @@
   window.back = () => { lifted = false; shot.style.visibility = ''; stay(2500); };
   shot.onpointerenter = () => clearTimeout(leaving);
   shot.onpointerleave = () => { if (!drag && !lifted) stay(1600); };
+  give.onpointerdown = e => e.stopPropagation();
+  give.onclick = () => { give.disabled = true; shot.classList.remove('quiet'); clearTimeout(leaving); lifted = true; if (give.textContent !== 'AirDrop') give.textContent = 'Sending…'; send('shot_give'); };
+  window.given = ok => {
+    lifted = false;
+    if (give.textContent === 'AirDrop' && ok) return leave();
+    give.textContent = ok ? 'Sent ✓' : 'Couldn’t send'; stay(ok ? 1100 : 3000);
+  };
   // Push it aside, drag the file out, or click to open it.
   shot.onpointerdown = e => { if (e.button) return; drag = { from: e.clientX, top: e.clientY, moved: 0, aside: false }; shot.setPointerCapture(e.pointerId); };
   shot.onpointermove = e => {

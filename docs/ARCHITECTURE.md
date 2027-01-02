@@ -39,7 +39,7 @@ After the handshake both sides exchange `Hello` (name, OS, protocol version, scr
 | `Enter { ratio, side }` / `Leave { ratio }` | Control crosses over / back, at a position along the edge. A `Leave` caused by the pointer crossing the edge, not by the target's own mouse, carries an `edge` suffix after the postcard value, which older readers ignore. |
 | `Move { dx, dy, t }` | Relative pointer movement in logical points, with the sender's timestamp. |
 | `Button`, `Wheel`, `Key { hid }` | Clicks, scrolling (Windows wheel units), keys as USB HID usages. |
-| `Clipboard { text }` | Copied text, sent when control moves. |
+| `Clipboard { text }` | Copied text, sent when control moves, and by a controlled computer as soon as something is copied there. A controlling Mac also sends what a nearby Apple device offers through Universal Clipboard. |
 | `Focus` | The sender was clicked with its own mouse, or its pointer just came back over the edge: send your keys here. |
 | `Pin` | The sender is dedicating the named input groups to the receiver. An empty selection releases them. |
 | `ReturnInputs` | Stop lending inputs. Either computer can end pinning, and only the source can start it. |

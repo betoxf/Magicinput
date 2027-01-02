@@ -57,6 +57,12 @@ pub fn screenshot_soon() {
     tell_panel(&json!({ "t": "shot_soon" }));
 }
 
+/// AirDropped files stay on this Mac, while there's a PC they could go to.
+#[cfg(target_os = "macos")]
+pub fn airdrop_stays(paths: &[PathBuf]) {
+    tell_panel(&json!({ "t": "shot", "kind": "airdropped", "paths": paths }));
+}
+
 /// The pointer moves often, so the connection stays open.
 fn tell_panel(message: &Value) {
     static LINE: std::sync::Mutex<Panel> = std::sync::Mutex::new(Panel(None));
@@ -196,7 +202,7 @@ impl Flight {
             "landed" => {
                 let paths: Vec<PathBuf> = Vec::deserialize(&v["paths"]).unwrap_or_default();
                 if self.doing != Doing::Receiving {
-                    return reveal(&paths);
+                    return show(paths, proxy);
                 }
                 self.tell(format!("landed({})", describe(&paths)));
                 self.show_picture(&paths, proxy);
@@ -208,7 +214,7 @@ impl Flight {
     }
 
     /// Something the page said. Whether it was meant for us.
-    pub fn answer(&mut self, t: &str) -> bool {
+    pub fn answer(&mut self, t: &str, proxy: &EventLoopProxy<UserEvent>) -> bool {
         match t {
             "flight_ready" => {
                 self.ready = true;
@@ -216,7 +222,7 @@ impl Flight {
                     self.tell(script);
                 }
             }
-            "flight_landed" => reveal(&std::mem::take(&mut self.landed)),
+            "flight_landed" => show(std::mem::take(&mut self.landed), proxy),
             "flight_over" => {
                 self.doing = Doing::Nothing;
                 self.hide();
@@ -484,6 +490,14 @@ fn catcher(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, proxy: &E
 fn reveal(paths: &[PathBuf]) {
     if let Some(path) = paths.first() {
         platform::reveal(path);
+    }
+}
+
+/// Files from the other computer have landed. On a Mac they can go on to an iPhone from the corner.
+fn show(paths: Vec<PathBuf>, proxy: &EventLoopProxy<UserEvent>) {
+    reveal(&paths);
+    if cfg!(target_os = "macos") {
+        let _ = proxy.send_event(UserEvent::Files(json!({ "t": "shot", "kind": "dropped", "paths": paths })));
     }
 }
 

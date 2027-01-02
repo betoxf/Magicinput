@@ -72,17 +72,27 @@ If a Windows app confines the cursor to its window, repeated blocked moves can r
 
 ## Copying text between computers
 
-Copy plain text, move the pointer back across the shared edge, then paste. Windows may take a moment to finish a copy. If the previous text appears, copy the selection again before crossing back. MagicInput recognizes a new copy even when the text is identical. If an iPhone clipboard item is still active, copy something locally on the Mac first to replace that item.
+Copy plain text, move the pointer back across the shared edge, then paste. Windows may take a moment to finish a copy. If the previous text appears, copy the selection again before crossing back. MagicInput recognizes a new copy even when the text is identical.
 
-## Copying from an iPhone or iPad
+## Copy and paste with an iPhone or iPad
 
-Paste on the Mac with ⌘V as usual. When macOS marks an item as coming from [Universal Clipboard](https://support.apple.com/en-us/102430), MagicInput skips both reading and replacing it. To send that text to the PC, paste it on the Mac, copy it there, then move the pointer to the PC. Text received through MagicInput stays on the receiving Mac instead of being shared again through Handoff.
+Your Mac is the bridge, through Apple's own [Universal Clipboard](https://support.apple.com/en-us/102430). The devices need the same Apple Account, with Wi-Fi, Bluetooth and Handoff on. MagicInput needs no app on the iPhone.
 
-If “Pasting from iPhone” stalls, bring the devices close together, copy again and paste promptly. Check that both devices use the same Apple Account and have Wi-Fi, Bluetooth and Handoff on. You can turn off **Clipboard** in MagicInput to test Apple’s transfer separately while continuing to share the mouse and keyboard.
+- **iPhone to PC:** move the pointer to the PC and copy on the iPhone, in either order. Text and pictures arrive on the PC a moment later. Paste with Ctrl+V.
+- **PC to iPhone:** copy on the PC while the Mac's keyboard and mouse are there, then paste on the iPhone within about two minutes.
+
+While you're working on the Mac, MagicInput leaves iPhone copies to the app you paste in. Between two Macs nothing goes on to other devices: each Mac has its own Universal Clipboard. To keep PC copies on the Mac, turn off **Clipboard** in MagicInput or Handoff in **System Settings → General → AirDrop & Handoff**.
+
+If “Pasting from iPhone” stalls, bring the devices close together, copy again and paste promptly. You can turn off **Clipboard** in MagicInput to test Apple’s transfer separately while continuing to share the mouse and keyboard.
 
 ## AirDrop
 
-When controlling a Windows PC, AirDrop a file to the Mac to forward it to the PC’s Downloads folder. When using the Mac locally, the file stays on the Mac. Between two Macs, files stay where you sent them. Set `airdrop = "always"` or `airdrop = "never"` on the receiving Mac to override the default.
+Windows can't use AirDrop, so the Mac passes files on.
+
+- **iPhone to PC:** AirDrop to the Mac while you're working on the PC, and the files move on to the PC's Downloads. If you were using the Mac, they stay there and show up in the corner for a few seconds: click **Send to PC** to send them on.
+- **PC to iPhone:** drag the file over the edge to the Mac, click **AirDrop** on the card in the corner, and choose the iPhone. On a screenshot of the PC, the button appears when you point at it.
+
+Between two Macs, files stay where you sent them. Set `airdrop = "always"` or `airdrop = "never"` in the Mac's config file to override the default.
 
 <img src="../images/airdrop-to-pc.png" alt="AirDrop to a Mac and forward to a Windows PC" width="720">
 

@@ -224,6 +224,7 @@ fn run(mut cfg: Config) {
         Err(e) => exit(&e.to_string()),
     };
     std::thread::spawn(|| status::publish_loop(platform::core()));
+    std::thread::spawn(|| platform::core().follow_clipboard());
     #[cfg(target_os = "macos")]
     {
         let net = net.clone();

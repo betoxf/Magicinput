@@ -11,6 +11,8 @@ use std::time::Duration;
 
 mod flight;
 mod shot;
+#[cfg(target_os = "macos")]
+pub use flight::airdrop_stays;
 pub use flight::{Panel, files_gone, files_near_edge, screenshot_soon};
 
 use serde::Deserialize;
@@ -343,7 +345,7 @@ pub fn run(background: bool) {
             },
             Event::UserEvent(UserEvent::LoginChanged) => login = service::installed(),
             Event::UserEvent(UserEvent::Files(v)) => {
-                if !corner.hear(&v, target, &proxy) {
+                if !corner.hear(&v, target, &proxy, &st) {
                     flight.hear(&v, target, &proxy, &st);
                 }
             }
@@ -403,7 +405,7 @@ pub fn run(background: bool) {
                 let Ok(m) = serde_json::from_str::<Value>(&msg) else { return };
                 let v = &m["v"];
                 let t = m["t"].as_str().unwrap_or("");
-                if flight.answer(t) || corner.answer(t, v, &proxy) {
+                if flight.answer(t, &proxy) || corner.answer(t, v, &proxy, &st) {
                     return;
                 }
                 match m["t"].as_str().unwrap_or("") {
