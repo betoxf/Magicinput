@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 cask "magicinput" do
-  version "0.12.0"
-  sha256 "e7f342b3bd4a6b70e643247defcc901154ce67f1baffa78c6793899619569581"
+  version "0.13.0"
+  sha256 "4ce5f158b18e8277f244dabdd38ce2451ade2d90ed72da8c04d49dcb73a43675"
 
   url "https://github.com/betoxf/Magicinput/releases/download/v#{version}/MagicInput-macOS.zip"
   name "MagicInput"
