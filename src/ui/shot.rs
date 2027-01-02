@@ -217,6 +217,13 @@ pub fn thumb(path: &Path, max: u32) -> Option<String> {
     url
 }
 
+/// A small PNG of a picture, which keeps what's see-through.
+#[cfg(target_os = "macos")]
+pub fn small(path: &Path, max: u32) -> Option<String> {
+    let done = Command::new("/usr/bin/sips").args(["-Z", &max.to_string()]).arg(path).output().ok()?.status.success();
+    if done { data_url("png", &std::fs::read(path).ok()?) } else { None }
+}
+
 #[cfg(windows)]
 pub fn thumb(path: &Path, max: u32) -> Option<String> {
     let kind = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -230,7 +237,7 @@ pub fn thumb(path: &Path, max: u32) -> Option<String> {
     }
 }
 
-fn data_url(kind: &str, bytes: &[u8]) -> Option<String> {
+pub fn data_url(kind: &str, bytes: &[u8]) -> Option<String> {
     use base64::Engine;
     Some(format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }

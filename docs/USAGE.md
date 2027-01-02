@@ -87,12 +87,15 @@ If “Pasting from iPhone” stalls, bring the devices close together, copy agai
 
 ## AirDrop
 
-Windows can't use AirDrop, so the Mac passes files on.
+Windows can't use AirDrop by itself, so the Mac lends a hand. Both computers need 0.13 or later, and the MagicInput icon has to be on.
 
-- **iPhone to PC:** AirDrop to the Mac while you're working on the PC, and the files move on to the PC's Downloads. If you were using the Mac, they stay there and show up in the corner for a few seconds: click **Send to PC** to send them on.
-- **PC to iPhone:** drag the file over the edge to the Mac, click **AirDrop** on the card in the corner, and choose the iPhone. On a screenshot of the PC, the button appears when you point at it.
+**To the PC.** Share something on your iPhone or iPad, tap **AirDrop** and choose the PC by its name, under **Other Devices**. The Mac's AirDrop window has it, too. A card comes down at the top of the PC's screen: click **Accept**, and the files land in Downloads. iPhone photos arrive as JPEG. The PC shows up while it's connected to the Mac, for devices that use the same Apple Account.
 
-Between two Macs, files stay where you sent them. Set `airdrop = "always"` or `airdrop = "never"` in the Mac's config file to override the default.
+**From the PC.** Right-click one or more files and choose **Send with AirDrop** (on Windows 11 under **Show more options**). Choose the Mac itself, or one of the devices it finds nearby. The Mac opens its own AirDrop window for that and closes it afterwards.
+
+**To the Mac.** When you AirDrop to the Mac while you're working on the PC, the files move on to the PC. If you were using the Mac, they stay there and show up in the corner for a few seconds: click **Send to PC** to send them on.
+
+Between two Macs, files stay where you sent them. In the Mac's config file, `airdrop = "always"` moves every file on to the other computer. `airdrop = "never"` keeps them on the Mac and takes the PC out of AirDrop.
 
 <img src="../images/airdrop-to-pc.png" alt="AirDrop to a Mac and forward to a Windows PC" width="720">
 

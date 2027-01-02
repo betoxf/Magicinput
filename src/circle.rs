@@ -116,7 +116,8 @@ fn serve(stream: TcpStream, config: Arc<ServerConfig>) -> Res<()> {
         let Some(pc) = PC.lock().unwrap().clone() else { return reply(&mut stream, 503, None) };
         let known = |mut more: Dictionary| {
             more.insert("ReceiverComputerName".into(), pc.name.clone().into());
-            more.insert("ReceiverModelName".into(), "Windows PC".into());
+            // The code Apple devices know a PC by, for its icon.
+            more.insert("ReceiverModelName".into(), "Windows".into());
             more
         };
         match head.path.as_str() {
@@ -147,7 +148,9 @@ fn serve(stream: TcpStream, config: Arc<ServerConfig>) -> Res<()> {
                 // Wait for an answer on the PC. Giving up on the phone takes the question back.
                 let sock = stream.get_ref().sock.try_clone()?;
                 let Some(mut offer) = offer.wait(|| quiet(&sock))? else {
-                    return reply(&mut stream, 403, None);
+                    // Keep the line open: hanging up looks like a bad connection, and they'd wait.
+                    reply(&mut stream, 401, None)?;
+                    continue;
                 };
                 if let Some(account) = account.filter(|_| Config::load().airdrop_account.is_none()) {
                     crate::ui::save(|c| c.airdrop_account = Some(account));
@@ -490,11 +493,13 @@ impl Announcement {
         // Also over the device-to-device Wi-Fi (kDNSServiceFlagsIncludeAWDL).
         const INCLUDE_AWDL: u32 = 0x100000;
         // AirDrop devices go by a random number, and say what they can take: several kinds of files
-        // at once, and a name only for those who should see it.
+        // at once, and a name only for those who should see it. The number stays for a day, so the
+        // PC isn't there twice after a restart.
         let id = {
-            let mut b = [0u8; 6];
-            getrandom::fill(&mut b).ok()?;
-            CString::new(b.iter().map(|b| format!("{b:02x}")).collect::<String>()).ok()?
+            use sha2::{Digest, Sha256};
+            let today = crate::config::now_ms() / 86_400_000;
+            let b = Sha256::digest(format!("{} {today}", Config::load().id));
+            CString::new(b.iter().take(6).map(|b| format!("{b:02x}")).collect::<String>()).ok()?
         };
         let flags = b"\x09flags=136";
         let mut service = null_mut();

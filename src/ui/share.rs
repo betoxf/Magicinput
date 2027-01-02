@@ -7,7 +7,11 @@ use std::sync::mpsc::Sender;
 
 use super::*;
 use crate::net::files::{self, Batch};
-use crate::proto::{Device, Purpose};
+use crate::proto::Purpose;
+#[cfg(target_os = "macos")]
+use crate::proto::Device;
+#[cfg(windows)]
+use crate::proto::Link;
 
 const HTML: &str = include_str!("airdrop.html");
 /// Explorer starts us once for every selected file.
@@ -92,6 +96,7 @@ impl Share {
                 }
             }
             "share_thumb" if matches!(self.doing, Doing::Sending { .. }) => self.tell(format!("picture({})", v["v"])),
+            "look" if matches!(self.doing, Doing::Sending { .. }) => self.tell(format!("look({})", v["v"])),
             "nearby" if matches!(self.doing, Doing::Sending { .. }) => self.tell(format!("nearby({})", v["devices"])),
             "share_over" if matches!(self.doing, Doing::Sending { .. }) => self.tell(format!("over({})", v["ok"])),
             "share_sent" if matches!(self.doing, Doing::Sending { .. }) => self.tell(format!("sent({})", v["ok"])),
@@ -181,7 +186,9 @@ impl Share {
         let can = st.as_ref().and_then(|s| s.about.as_ref()).is_some_and(|a| !update::newer("0.13.0", &a.version));
         let address = st.as_ref().and_then(|s| s.peer_address.as_ref()?.parse().ok());
         let name = paths.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-        let about = json!({ "mac": peer, "able": can, "name": name, "count": paths.len() });
+        let look = look_file().and_then(|f| std::fs::read_to_string(f).ok());
+        let photo = platform::account_picture().and_then(|p| shot::data_url(if p.starts_with(b"\x89PNG") { "png" } else { "jpeg" }, &p));
+        let about = json!({ "mac": peer, "able": can, "name": name, "count": paths.len(), "look": look, "photo": photo, "user": std::env::var("USERNAME").ok() });
         let (tx, choices) = std::sync::mpsc::channel();
         self.doing = Doing::Sending { paths: paths.clone(), choose: Some(tx) };
         self.show(target, proxy, format!("share({about})"));
@@ -199,14 +206,44 @@ impl Share {
             let say = |v: Value| {
                 let _ = p.send_event(UserEvent::Files(v));
             };
-            let over = Batch::of_files(&paths, None)
-                .and_then(|batch| files::airdrop(address, &Config::load().code, batch, &mut |devices: Vec<Device>| say(json!({ "t": "nearby", "devices": devices })), &choices));
+            let cfg = Config::load();
+            let mut heard = |link: Link| match link {
+                Link::Nearby(mut devices) => {
+                    // This PC is in the Mac's AirDrop, too.
+                    devices.retain(|d| d.name != cfg.name);
+                    say(json!({ "t": "nearby", "devices": devices }));
+                }
+                Link::Look(picture) => {
+                    // For the next time, when the window comes up before the Mac has answered.
+                    if let Some(file) = look_file() {
+                        let _ = std::fs::write(file, &picture);
+                    }
+                    say(json!({ "t": "look", "v": picture }));
+                }
+                _ => {}
+            };
+            let over = Batch::of_files(&paths, None).and_then(|batch| files::airdrop(address, &cfg.code, batch, &mut heard, &choices));
             if let Err(e) = &over {
                 eprintln!("AirDrop: {e}");
             }
             say(json!({ "t": "share_over", "ok": over.is_ok() }));
         });
     }
+}
+
+/// The Mac's picture, as it sent it last.
+#[cfg(windows)]
+fn look_file() -> Option<PathBuf> {
+    let dir = directories::ProjectDirs::from("", "", "magicinput")?.cache_dir().to_path_buf();
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join("mac.txt"))
+}
+
+/// The AirDrop window only tells us once it's closed, but its circles say it right away, in the
+/// Mac's language. In any other, it closes along with the PC's window.
+#[cfg(target_os = "macos")]
+fn sent(status: &str) -> bool {
+    ["Sent", "Enviado", "Envoyé", "Gesendet", "Inviato", "Verzonden", "전송됨", "送信済み", "已发送", "已傳送"].iter().any(|s| status.starts_with(s))
 }
 
 /// Open the Mac's AirDrop window for the PC, and keep telling it who's there.
@@ -220,9 +257,17 @@ fn watch(v: &Value) {
     std::thread::spawn(move || {
         let began = std::time::Instant::now();
         let (mut last, mut seen): (Vec<Device>, bool) = (Vec::new(), false);
+        let picture = platform::picture_of_this_mac().and_then(|png| {
+            let file = std::env::temp_dir().join(format!("magicinput-{}.png", config::new_id()));
+            let small = std::fs::write(&file, png).ok().and_then(|_| shot::small(&file, 136));
+            let _ = std::fs::remove_file(file);
+            small.filter(|u| u.len() < 50_000) // it has to fit into one message
+        });
+        if let Some(picture) = picture {
+            talk::say(talk, &json!({ "look": picture }));
+        }
         loop {
             std::thread::sleep(Duration::from_millis(400));
-            let result = platform::airdrop_result();
             let there = platform::airdrop_circles();
             if let Some(devices) = &there {
                 seen = true;
@@ -231,9 +276,10 @@ fn watch(v: &Value) {
                     talk::say(talk, &json!({ "devices": last }));
                 }
             }
-            if let Some(ok) = result {
-                let done = last.iter().map(|d| Device { status: if ok && platform::airdrop_chosen().as_ref() == Some(&d.name) { "Sent".into() } else { d.status.clone() }, ..d.clone() });
-                talk::say(talk, &json!({ "devices": done.collect::<Vec<_>>() }));
+            if last.iter().any(|d| sent(&d.status)) {
+                // Long enough to see that it went out.
+                std::thread::sleep(Duration::from_millis(1500));
+                platform::airdrop_cancel();
                 break;
             }
             // Closed by hand, or it never came up. The PC hanging up closes it, too.

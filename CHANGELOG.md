@@ -8,12 +8,14 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 - **Copy on your iPhone, paste on the PC.** While you're working on the PC, text and pictures copied on a nearby iPhone, iPad or other Mac go on to the PC's clipboard.
 - **Copy on the PC, paste on your iPhone.** What you copy on the PC while the Mac controls it reaches the Mac at once, and from there your other Apple devices through Universal Clipboard.
-- **AirDrop files from the PC.** Drag a file from the PC to the Mac, then click **AirDrop** on the card in the corner and choose the iPhone. Screenshots of the PC have the button, too.
+- **The PC in AirDrop.** The PC has a place of its own in the AirDrop sheet of your iPhone and iPad and in the Mac's AirDrop window. Choose it, accept on the PC, and the files drop in from the top of its screen, into Downloads. Only devices with the Mac's Apple Account see it.
+- **AirDrop from the PC.** Right-click files in Explorer and choose **Send with AirDrop**. The window shows your Mac and everyone the Mac finds nearby, and the Mac's own AirDrop does the sending.
+- Files dragged to the Mac, and screenshots of the PC, have an **AirDrop** button on their card in the corner.
 - **Send to PC.** An AirDropped file that stays on the Mac shows up in the corner for a few seconds, where one click sends it on.
 
 ### Changed
 
-- Photos AirDropped together move on to the PC together, with the same animation as dragged files.
+- Photos AirDropped to the Mac together move on to the PC together, and arrive from the top of the screen.
 
 ## [0.12.0] - 2027-01-02
 

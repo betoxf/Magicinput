@@ -11,8 +11,6 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use objc2::rc::autoreleasepool;
-use objc2_app_kit::NSSharingServiceDelegate;
-use objc2_foundation::NSObjectProtocol;
 
 use super::{MAGIC, core};
 use crate::core::LocalEvent;
@@ -633,8 +631,8 @@ pub fn airdrop(paths: &[std::path::PathBuf]) -> bool {
     use objc2_app_kit::{NSApplication, NSSharingService, NSSharingServiceNameSendViaAirDrop};
     use objc2_foundation::{NSArray, NSString, NSURL};
     thread_local! {
-        // They have to outlive the window.
-        static SERVICE: std::cell::RefCell<Option<(Retained<NSSharingService>, Retained<Sharing>)>> = const { std::cell::RefCell::new(None) };
+        // It has to outlive its window.
+        static SERVICE: std::cell::RefCell<Option<Retained<NSSharingService>>> = const { std::cell::RefCell::new(None) };
     }
     let Some(main) = objc2::MainThreadMarker::new() else { return false };
     let Some(service) = NSSharingService::sharingServiceNamed(unsafe { NSSharingServiceNameSendViaAirDrop }) else { return false };
@@ -645,50 +643,9 @@ pub fn airdrop(paths: &[std::path::PathBuf]) -> bool {
     }
     #[allow(deprecated)] // the panel is no regular app, and the window would open behind others
     NSApplication::sharedApplication(main).activateIgnoringOtherApps(true);
-    *AIRDROP.lock().unwrap() = (None, None);
-    let sharing = Sharing::new(main);
-    service.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*sharing)));
     unsafe { service.performWithItems(&files) };
-    SERVICE.set(Some((service, sharing)));
+    SERVICE.set(Some(service));
     true
-}
-
-/// How the AirDrop window's last choice went, and what it was.
-static AIRDROP: Mutex<(Option<bool>, Option<String>)> = Mutex::new((None, None));
-
-objc2::define_class!(
-    #[unsafe(super(objc2_foundation::NSObject))]
-    #[thread_kind = objc2::MainThreadOnly]
-    #[name = "MagicInputSharing"]
-    struct Sharing;
-
-    unsafe impl NSObjectProtocol for Sharing {}
-
-    unsafe impl NSSharingServiceDelegate for Sharing {
-        #[unsafe(method(sharingService:didShareItems:))]
-        fn shared(&self, _: &objc2_app_kit::NSSharingService, _: &objc2_foundation::NSArray) {
-            AIRDROP.lock().unwrap().0 = Some(true);
-        }
-
-        #[unsafe(method(sharingService:didFailToShareItems:error:))]
-        fn failed(&self, _: &objc2_app_kit::NSSharingService, _: &objc2_foundation::NSArray, _: &objc2_foundation::NSError) {
-            AIRDROP.lock().unwrap().0 = Some(false);
-        }
-    }
-);
-
-impl Sharing {
-    fn new(main: objc2::MainThreadMarker) -> objc2::rc::Retained<Self> {
-        unsafe { objc2::msg_send![<Self as objc2::MainThreadOnly>::alloc(main), init] }
-    }
-}
-
-pub fn airdrop_result() -> Option<bool> {
-    AIRDROP.lock().unwrap().0
-}
-
-pub fn airdrop_chosen() -> Option<String> {
-    AIRDROP.lock().unwrap().1.clone()
 }
 
 /// Who's in our AirDrop window, as its circles say. `None` while there's no such window. Not on
@@ -710,9 +667,18 @@ pub fn airdrop_circles() -> Option<Vec<crate::proto::Device>> {
     })
 }
 
+/// What this Mac looks like, as a PNG.
+pub fn picture_of_this_mac() -> Option<Vec<u8>> {
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+    autoreleasepool(|_| {
+        let image = NSImage::imageNamed(&objc2_foundation::NSString::from_str("NSComputer"))?;
+        let rep = NSBitmapImageRep::imageRepWithData(&*image.TIFFRepresentation()?)?;
+        Some(unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &objc2_foundation::NSDictionary::new()) }?.to_vec())
+    })
+}
+
 /// Click on one of its circles.
 pub fn airdrop_to(name: &str) {
-    AIRDROP.lock().unwrap().1 = Some(name.into());
     let name = name.to_string();
     std::thread::spawn(move || {
         autoreleasepool(|_| {

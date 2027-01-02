@@ -125,6 +125,8 @@ pub enum Link {
     AirDrop(Vec<(String, u64)>),
     Nearby(Vec<Device>),
     Choice(String),
+    /// Mac -> PC, once, before `Nearby`: a small picture of that Mac, as a data URL.
+    Look(String),
 }
 
 /// A device in the Mac's AirDrop window, and how sending to it goes.

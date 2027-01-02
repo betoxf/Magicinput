@@ -339,7 +339,7 @@ pub(super) fn offered(stream: &mut TcpStream, noise: &mut TransportState, from: 
 /// PC: hand files to the Mac for AirDrop, hear who's nearby, and say who gets them. Ends when
 /// `choices` is gone or the Mac's AirDrop window is.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn airdrop(addr: SocketAddr, code: &str, batch: Batch, heard: &mut dyn FnMut(Vec<Device>), choices: &std::sync::mpsc::Receiver<String>) -> Res<()> {
+pub fn airdrop(addr: SocketAddr, code: &str, batch: Batch, heard: &mut dyn FnMut(Link), choices: &std::sync::mpsc::Receiver<String>) -> Res<()> {
     let (mut stream, mut noise) = connect(addr, code)?;
     if !deliver(&mut stream, &mut noise, Link::AirDrop, batch, &mut |_| {})? {
         return Err("the Mac didn't take the files".into());
@@ -352,7 +352,7 @@ pub fn airdrop(addr: SocketAddr, code: &str, batch: Batch, heard: &mut dyn FnMut
         }
         if speaks(&stream, Duration::from_millis(80)) {
             match read_msg(&mut stream, &mut noise) {
-                Ok(Msg::Link(Link::Nearby(devices))) => heard(devices),
+                Ok(Msg::Link(link @ (Link::Nearby(_) | Link::Look(_)))) => heard(link),
                 _ => return Ok(()),
             }
         }
@@ -374,7 +374,8 @@ pub(super) fn pass_on(stream: &mut TcpStream, noise: &mut TransportState, files:
         let mut talk = Talk::open(&serde_json::json!({ "t": "airdrop", "paths": paths })).ok_or("the panel isn't there")?;
         loop {
             match talk.heard() {
-                Ok(v) => write_msg(stream, noise, &Msg::Link(Link::Nearby(serde_json::from_value(v["devices"].clone())?)))?,
+                Ok(v) if v["look"].is_string() => write_msg(stream, noise, &Msg::Link(Link::Look(v["look"].as_str().unwrap_or_default().into())))?,
+                Ok(v) => write_msg(stream, noise, &Msg::Link(Link::Nearby(serde_json::from_value::<Vec<Device>>(v["devices"].clone())?)))?,
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(_) => return Ok(()),
             }

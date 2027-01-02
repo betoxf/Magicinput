@@ -178,7 +178,7 @@
   function begin(s) {
     run++;
     way = { left: [-1, 0], right: [1, 0], top: [0, -1], bottom: [0, 1] }[s.side] || [1, 0];
-    receiving = false;
+    receiving = false; wordsAt = 104;
     now.middle = want.middle = s.middle; now.progress = want.progress = now.lost = now.rainbow = 0;
     for (const el of [$('card'), $('folder')]) { el.getAnimations().forEach(a => a.cancel()); el.style.opacity = 0; }
     $('label').classList.remove('on');
@@ -278,13 +278,16 @@
     await wait(520);
     if (mine !== run) return;
     now.flash = .9; now.rainbow = .01;
+    // From the top or the bottom, everything lines up instead of sitting side by side.
+    const up = !way[0], rest = up ? at(128) : at(152, -26);
+    if (up) wordsAt = 206;
     say(f.count > 1 ? f.count + ' items' : f.name || 'A file', 'from ' + peer);
     const turn = way[0] * 14 || 8;
     landing = fly($('card'), [
       { transform: pose(at(0), .08, turn * 1.6), opacity: 0, offset: 0, easing: 'cubic-bezier(.12,.75,.3,1)' },
-      { transform: pose(at(60, -12), .75, turn * .4), opacity: 1, offset: .25, easing: 'cubic-bezier(.2,.8,.3,1)' },
-      { transform: pose(at(168, -34), 1.14, -turn * .6), offset: .68, easing: 'cubic-bezier(.4,0,.3,1)' },
-      { transform: pose(at(152, -26), 1, 0), offset: 1 },
+      { transform: pose(up ? at(52) : at(60, -12), .75, turn * .4), opacity: 1, offset: .25, easing: 'cubic-bezier(.2,.8,.3,1)' },
+      { transform: pose(up ? at(146) : at(168, -34), 1.14, -turn * .6), offset: .68, easing: 'cubic-bezier(.4,0,.3,1)' },
+      { transform: pose(rest, 1, 0), offset: 1 },
     ], 980);
   };
   window.landed = async f => {
@@ -294,21 +297,22 @@
     await landing;
     if (mine !== run) return;
     await Promise.race([pictured, wait(f.count > 1 ? 0 : 220)]);
+    const up = !way[0], spot = up ? at(232) : at(152, 46);
+    wordsAt = up ? 306 : 104;
     say(f.count > 1 ? f.count + ' items saved' : 'Saved', 'in Downloads');
-    const spot = at(152, 46);
-    wordsAt = 132;
+    if (!up) wordsAt = 132;
     fly($('folder'), [{ transform: pose([spot[0], spot[1] + 44], .6), opacity: 0 }, { transform: pose(spot), opacity: 1 }], 300, 'cubic-bezier(.2,.9,.3,1.25)');
     await wait(420);
     await fly($('card'), [
-      { transform: pose(at(152, -26)), offset: 0, easing: 'cubic-bezier(.3,0,.6,1)' },
-      { transform: pose(at(152, -44), 1.05), offset: .35, easing: 'cubic-bezier(.6,0,.9,.5)' },
-      { transform: pose(at(152, 40), .22), offset: 1 },
+      { transform: pose(up ? at(128) : at(152, -26)), offset: 0, easing: 'cubic-bezier(.3,0,.6,1)' },
+      { transform: pose(up ? at(112) : at(152, -44), 1.05), offset: .35, easing: 'cubic-bezier(.6,0,.9,.5)' },
+      { transform: pose(up ? at(228) : at(152, 40), .22), offset: 1 },
     ], 460);
     gone($('card')); now.flash = Math.max(now.flash, .3);
     $('folder').animate([{ transform: pose(spot) }, { transform: pose(spot, 1.04, 0, 1.12) }, { transform: pose(spot, 1, 0, .95) }, { transform: pose(spot) }], { duration: 340 });
     send('flight_landed');
     await finish(800, 'flight_over');
-    wordsAt = 104; receiving = false;
+    receiving = false;
   };
   window.lost = async () => { receiving = false; await landing; gone($('card')); now.lost = 1; say('It didn’t make it across', 'from ' + peer); finish(2600, 'flight_over'); };
   // Compile the light before anyone needs it.

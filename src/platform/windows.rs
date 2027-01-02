@@ -133,6 +133,46 @@ pub mod clipboard {
     }
 }
 
+/// The picture of whoever is signed in, or the one Windows shows for everybody else.
+pub fn account_picture() -> Option<Vec<u8>> {
+    let chosen = own_sid().and_then(|sid| {
+        use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let key = wide(&format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{sid}"));
+        let mut path = [0u16; 1024];
+        let mut size = size_of_val(&path) as u32;
+        let e = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), wide("Image192").as_ptr(), RRF_RT_REG_SZ, null_mut(), path.as_mut_ptr().cast(), &mut size) };
+        let path = String::from_utf16(path.split(|c| *c == 0).next()?).ok()?;
+        if e == 0 { std::fs::read(path).ok() } else { None }
+    });
+    chosen.or_else(|| std::fs::read(std::path::Path::new(&std::env::var_os("ProgramData")?).join(r"Microsoft\User Account Pictures\user-192.png")).ok())
+}
+
+fn own_sid() -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut user = [0u64; 32];
+        let mut size = 0;
+        let ok = GetTokenInformation(token, TokenUser, user.as_mut_ptr().cast(), size_of_val(&user) as u32, &mut size);
+        CloseHandle(token);
+        let mut text = null_mut();
+        if ok == 0 || ConvertSidToStringSidW((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text) == 0 {
+            return None;
+        }
+        let len = (0..200).take_while(|&i| *text.add(i) != 0).count();
+        let sid = String::from_utf16(std::slice::from_raw_parts(text, len)).ok();
+        LocalFree(text.cast());
+        sid
+    }
+}
+
 pub fn init() -> Result<(), String> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
