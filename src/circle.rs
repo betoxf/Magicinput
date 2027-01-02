@@ -4,7 +4,12 @@
 //!
 //! It speaks the receiving half of AirDrop: HTTPS on Apple's device-to-device Wi-Fi, found
 //! through Bonjour. `/Discover` asks who's there, `/Ask` whether files are welcome, and `/Upload`
-//! brings them as an archive. Only devices with this Mac's Apple Account get to see the PC.
+//! brings them as an archive.
+//!
+//! The owner's devices get through without a question, everyone else has to be accepted. What a
+//! sender says about its Apple Account is no proof: it tells that to every receiver nearby. With
+//! the files, though, it sends a token that only receivers it chose have seen. A device with this
+//! Mac's account is known by that token once it has been accepted.
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
@@ -41,8 +46,21 @@ pub struct Pc {
 
 static PC: Mutex<Option<Pc>> = Mutex::new(None);
 static PORT: AtomicU16 = AtomicU16::new(0);
-/// Accepted offers, by the address they came from.
-static ACCEPTED: Mutex<Option<HashMap<IpAddr, (Offering, Instant)>>> = Mutex::new(None);
+/// Offers that got a yes, by the address they came from.
+static OFFERS: Mutex<Option<HashMap<IpAddr, (Offer, Instant)>>> = Mutex::new(None);
+
+enum Offer {
+    /// The PC said yes. `own`: it's one of the owner's devices, and will be known from now on.
+    Accepted { offering: Offering, own: bool, files: Vec<Named> },
+    /// Probably a known device. Its token comes with the files.
+    Unasked { from: String, files: Vec<Named> },
+}
+
+/// A file's name, and where it is in the archive.
+struct Named {
+    name: String,
+    place: String,
+}
 
 /// Show this PC in AirDrop, or none. Cheap if nothing changed.
 pub fn show(pc: Option<Pc>) {
@@ -133,47 +151,69 @@ fn serve(stream: TcpStream, config: Arc<ServerConfig>) -> Res<()> {
             "/Ask" => {
                 let asked = words(&mut stream, &head)?;
                 let account = asked.get("SenderRecordData").and_then(Value::as_data).and_then(account);
-                if !welcome(account.clone(), peer == here) {
+                let this_mac = peer == here;
+                if !welcome(account.clone(), this_mac) {
                     return reply(&mut stream, 403, None);
                 }
-                let text = |k: &str| asked.get(k).and_then(Value::as_string).unwrap_or_default().to_string();
-                let from = text("SenderComputerName");
-                let names: Vec<String> = list(&asked, "Files").filter_map(|f| f.as_dictionary()?.get("FileName")?.as_string()).map(String::from).collect();
+                let cfg = Config::load();
+                let own = this_mac || (account.is_some() && account == cfg.airdrop_account);
+                let from = asked.get("SenderComputerName").and_then(Value::as_string).unwrap_or_default().to_string();
+                let files: Vec<Named> = list(&asked, "Files")
+                    .filter_map(|f| {
+                        let text = |k: &str| f.as_dictionary()?.get(k)?.as_string().map(String::from);
+                        let name = text("FileName")?;
+                        Some(Named { place: text("FileBomPath").unwrap_or_else(|| name.clone()), name })
+                    })
+                    .collect();
+                let names: Vec<String> = files.iter().map(|f| f.name.clone()).collect();
                 let links: Vec<String> = list(&asked, "Items").filter_map(Value::as_string).filter(|l| l.starts_with("https://") || l.starts_with("http://")).map(String::from).collect();
                 if names.is_empty() && links.is_empty() {
                     return reply(&mut stream, 403, None);
                 }
+                let yes = known(Dictionary::new());
+                if !names.is_empty() && own && (this_mac || !cfg.airdrop_devices.is_empty()) {
+                    keep(peer, Offer::Unasked { from, files });
+                    reply(&mut stream, 200, Some(yes))?;
+                    continue;
+                }
                 let shown = if names.is_empty() { links.clone() } else { names.clone() };
-                let offer = Offering::new(pc.address, &Config::load().code, &from, &shown)?;
+                let offering = Offering::new(pc.address, &cfg.code, &from, &shown, this_mac)?;
                 // Wait for an answer on the PC. Giving up on the phone takes the question back.
                 let sock = stream.get_ref().sock.try_clone()?;
-                let Some(mut offer) = offer.wait(|| quiet(&sock))? else {
+                let Some(mut offering) = offering.wait(|| quiet(&sock))? else {
                     // Keep the line open: hanging up looks like a bad connection, and they'd wait.
                     reply(&mut stream, 401, None)?;
                     continue;
                 };
-                if let Some(account) = account.filter(|_| Config::load().airdrop_account.is_none()) {
-                    crate::ui::save(|c| c.airdrop_account = Some(account));
-                }
                 if names.is_empty() {
                     // Links come with the question. Windows opens them from a small file.
                     let dir = Folder::new()?;
                     for (i, link) in links.iter().enumerate() {
                         std::fs::write(dir.0.join(format!("Link{}.url", if i == 0 { String::new() } else { format!(" {}", i + 1) })), format!("[InternetShortcut]\r\nURL={}\r\n", link.replace(['\r', '\n'], "")))?;
                     }
-                    offer.send(&dir.tops()?)?;
+                    offering.send(&dir.tops()?)?;
                 } else {
-                    let mut accepted = ACCEPTED.lock().unwrap();
-                    let accepted = accepted.get_or_insert_default();
-                    accepted.retain(|_, (_, at)| at.elapsed() < PATIENCE);
-                    accepted.insert(peer, (offer, Instant::now()));
+                    keep(peer, Offer::Accepted { offering, own, files });
                 }
-                reply(&mut stream, 200, Some(known(Dictionary::new())))?;
+                reply(&mut stream, 200, Some(yes))?;
             }
             "/Upload" => {
-                let accepted = ACCEPTED.lock().unwrap().as_mut().and_then(|a| a.remove(&peer));
-                let Some((mut offer, _)) = accepted.filter(|(_, at)| at.elapsed() < PATIENCE) else {
+                let offer = OFFERS.lock().unwrap().as_mut().and_then(|a| a.remove(&peer));
+                let Some((offer, _)) = offer.filter(|(_, at)| at.elapsed() < PATIENCE) else {
                     return reply(&mut stream, 403, None);
+                };
+                let cfg = Config::load();
+                let (mut offering, own, files) = match offer {
+                    Offer::Accepted { offering, own, files } => (offering, own, files),
+                    Offer::Unasked { from, files } => {
+                        let names: Vec<String> = files.iter().map(|f| f.name.clone()).collect();
+                        let known = peer == here || head.token.as_ref().is_some_and(|t| cfg.airdrop_devices.contains(t));
+                        // The files wait on the phone in the meantime.
+                        match Offering::new(pc.address, &cfg.code, &from, &names, known)?.wait(|| true)? {
+                            Some(offering) => (offering, true, files),
+                            None => return reply(&mut stream, 403, None),
+                        }
+                    }
                 };
                 let dir = Folder::new()?;
                 {
@@ -192,8 +232,22 @@ fn serve(stream: TcpStream, config: Arc<ServerConfig>) -> Res<()> {
                     drop(archive);
                     std::io::copy(&mut body, &mut std::io::sink())?;
                 }
+                let ready = Folder::new()?;
+                gather(&dir.0, &files, &ready.0)?;
+                // macOS can leave out what's in a folder. Better "Failed" than half of it.
+                if ready.tops()?.iter().any(|p| p.is_dir() && !holds_files(p)) {
+                    return Err("a folder came without its files".into());
+                }
                 // Only what the PC has saved counts as sent.
-                offer.send(&dir.tops()?)?;
+                offering.send(&ready.tops()?)?;
+                if let Some(token) = head.token.filter(|t| own && peer != here && !cfg.airdrop_devices.contains(t)) {
+                    crate::ui::save(|c| {
+                        c.airdrop_devices.push(token);
+                        // A device can get a new token. The oldest make room.
+                        let many = c.airdrop_devices.len().saturating_sub(20);
+                        c.airdrop_devices.drain(..many);
+                    });
+                }
                 reply(&mut stream, 200, None)?;
             }
             _ => return reply(&mut stream, 404, None),
@@ -214,27 +268,52 @@ fn quiet(sock: &TcpStream) -> bool {
     silent
 }
 
-/// Everyone nearby who opens AirDrop asks who's here. Only the owner's devices get an answer with
-/// a name: those with the Apple Account this Mac uses itself, or, until it's known, the first one.
-/// Not proof of who's asking, so each offer still has to be accepted on the PC.
+fn keep(from: IpAddr, offer: Offer) {
+    let mut offers = OFFERS.lock().unwrap();
+    let offers = offers.get_or_insert_default();
+    offers.retain(|_, (_, at)| at.elapsed() < PATIENCE);
+    offers.insert(from, (offer, Instant::now()));
+}
+
+/// Everyone nearby who opens AirDrop asks who's here. The PC goes by this Mac's own setting: with
+/// "Everyone" it's there for everyone, or else only for the owner's devices. Those are the ones
+/// with the Apple Account that this Mac itself shows when it opens AirDrop.
 fn welcome(account: Option<String>, this_mac: bool) -> bool {
-    let Some(account) = account else { return this_mac };
-    let known = Config::load().airdrop_account;
-    if this_mac && known.as_ref() != Some(&account) {
-        crate::ui::save(|c| c.airdrop_account = Some(account.clone()));
+    let own = Config::load().airdrop_account;
+    if this_mac {
+        if account.is_some() && own != account {
+            crate::ui::save(|c| c.airdrop_account = account);
+        }
         return true;
     }
-    known.is_none_or(|k| k == account)
+    own.is_none() || own == account || for_everyone()
+}
+
+/// What the Mac's AirDrop is set to, looked up now and then.
+fn for_everyone() -> bool {
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    if let Some((_, everyone)) = last.filter(|(at, _)| at.elapsed() < Duration::from_secs(15)) {
+        return everyone;
+    }
+    let set = std::process::Command::new("/usr/bin/defaults").args(["read", "com.apple.sharingd", "DiscoverableMode"]).output();
+    let everyone = set.is_ok_and(|o| o.stdout.starts_with(b"Everyone"));
+    *last = Some((Instant::now(), everyone));
+    everyone
+}
+
+fn hash(what: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(what.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
 /// Which Apple Account a sender's record belongs to, as a hash.
 fn account(record: &[u8]) -> Option<String> {
-    use sha2::{Digest, Sha256};
     let find = |what: &[u8]| record.windows(what.len()).position(|w| w == what);
     let (from, to) = (find(b"<?xml")?, find(b"</plist>")? + 8);
     let Value::Dictionary(d) = Value::from_reader_xml(record.get(from..to)?).ok()? else { return None };
     let id = d.get("encDsID").or(d.get("altDsID"))?.as_string()?;
-    Some(Sha256::digest(id.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect())
+    Some(hash(id))
 }
 
 /// A request's first lines.
@@ -243,6 +322,8 @@ struct Head {
     kind: String,
     chunked: bool,
     length: u64,
+    /// What only the sender and those it has sent something to know, as a hash.
+    token: Option<String>,
 }
 
 impl Head {
@@ -282,6 +363,7 @@ impl Head {
             kind: value("content-type").unwrap_or_default().split(';').next().unwrap_or_default().trim().into(),
             chunked: value("transfer-encoding").is_some_and(|v| v.contains("chunked")),
             length: value("content-length").and_then(|v| v.parse().ok()).unwrap_or(0),
+            token: value("senderpushtoken").filter(|t| t.len() >= 32).map(|t| hash(&t)),
         };
         if value("expect").is_some() {
             from.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
@@ -342,7 +424,8 @@ impl<R: BufRead> Read for Body<'_, R> {
     }
 }
 
-/// How current Apple devices pack an upload: pieces, each with its length and compressed with zlib.
+/// How current Apple devices pack an upload: pieces, each with its length. They're compressed with
+/// zlib, or not at all if the length's first bit is set.
 struct Pieces<R: Read> {
     from: R,
     piece: Vec<u8>,
@@ -358,7 +441,8 @@ impl<R: Read> Read for Pieces<R> {
                 return Ok(0);
             }
             self.from.read_exact(&mut size[1..])?;
-            let size = u32::from_be_bytes(size) as u64;
+            let size = u32::from_be_bytes(size);
+            let (plain, size) = (size >> 31 == 1, (size & 0x7fff_ffff) as u64);
             if size > 64 << 20 {
                 return Err(Error::new(ErrorKind::InvalidData, "a piece is too big"));
             }
@@ -367,8 +451,12 @@ impl<R: Read> Read for Pieces<R> {
             if packed.len() as u64 != size {
                 return Err(ErrorKind::UnexpectedEof.into());
             }
-            self.piece.clear();
             self.at = 0;
+            if plain {
+                self.piece = packed;
+                continue;
+            }
+            self.piece.clear();
             flate2::read::ZlibDecoder::new(&packed[..]).take(256 << 20).read_to_end(&mut self.piece)?;
         }
         let n = buf.len().min(self.piece.len() - self.at);
@@ -410,14 +498,12 @@ fn unpack(from: &mut impl Read, dir: &Path) -> Res<()> {
         if name == "TRAILER!!!" {
             return Ok(());
         }
-        let parts: Option<PathBuf> = Path::new(&name)
-            .components()
-            .filter(|c| !matches!(c, Component::CurDir))
-            .map(|c| if let Component::Normal(c) = c { Some(c) } else { None })
-            .collect();
-        let path = dir.join(parts.ok_or("a file name leads elsewhere")?);
+        let path = dir.join(inside(&name).ok_or("a file name leads elsewhere")?);
         let mut body = from.take(size);
+        // What a Mac keeps about a file means nothing to Windows.
+        let hidden = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("._") || n == ".DS_Store");
         match mode & 0o170000 {
+            _ if hidden => {}
             0o040000 => std::fs::create_dir_all(&path)?,
             0o100000 => {
                 std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
@@ -433,6 +519,30 @@ fn unpack(from: &mut impl Read, dir: &Path) -> Res<()> {
         skip(from, size)?;
     }
     Err(format!("more than {MAX_FILES} files").into())
+}
+
+/// Files from several folders come with the whole path they had. Take out just what was sent,
+/// under the names it was announced with.
+fn gather(from: &Path, files: &[Named], to: &Path) -> Res<()> {
+    for file in files {
+        let place = inside(&file.place).map(|p| from.join(p)).filter(|p| p.exists() && p != from);
+        let (Some(place), Some(name)) = (place, Path::new(&file.name).file_name()) else { continue };
+        std::fs::rename(place, crate::net::free_path(to, &name.to_string_lossy()))?;
+    }
+    if std::fs::read_dir(to)?.next().is_none() { Err("the announced files aren't there".into()) } else { Ok(()) }
+}
+
+/// A path from an archive, if it stays inside.
+fn inside(name: &str) -> Option<PathBuf> {
+    Path::new(name)
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .map(|c| if let Component::Normal(c) = c { Some(c) } else { None })
+        .collect()
+}
+
+fn holds_files(dir: &Path) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| if e.path().is_dir() { holds_files(&e.path()) } else { true })
 }
 
 /// Files on their way through this Mac, gone afterwards.
@@ -531,7 +641,12 @@ mod tests {
 
     fn packed(archive: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        for part in archive.chunks(100) {
+        for (i, part) in archive.chunks(100).enumerate() {
+            if i % 3 == 2 {
+                out.extend((part.len() as u32 | 1 << 31).to_be_bytes());
+                out.extend(part);
+                continue;
+            }
             let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
             z.write_all(part).unwrap();
             let z = z.finish().unwrap();
@@ -544,7 +659,7 @@ mod tests {
     #[test]
     fn an_upload_is_taken_apart_the_way_an_iphone_packs_it() {
         let photo = vec![7u8; 5000];
-        let archive = [entry(".", 0o40700, b""), entry("./IMG ñ.JPG", 0o100644, &photo), entry("./Trip", 0o40755, b""), entry("./Trip/a.txt", 0o100644, b"hi"), entry("./link", 0o120777, b"/etc/hosts"), entry("TRAILER!!!", 0, b"")].concat();
+        let archive = [entry(".", 0o40700, b""), entry("./IMG ñ.JPG", 0o100644, &photo), entry("./Trip", 0o40755, b""), entry("./Trip/a.txt", 0o100644, b"hi"), entry("./link", 0o120777, b"/etc/hosts"), entry("./._a.txt", 0o100644, b"finder"), entry("TRAILER!!!", 0, b"")].concat();
         let packed = packed(&archive);
         let mut body = Vec::new();
         for c in packed.chunks(77) {
@@ -553,7 +668,7 @@ mod tests {
             body.extend(b"\r\n");
         }
         body.extend(b"0\r\n\r\nPOST next");
-        let head = Head { path: "/Upload".into(), kind: "application/x-dvzip".into(), chunked: true, length: 0 };
+        let head = Head { path: "/Upload".into(), kind: "application/x-dvzip".into(), chunked: true, length: 0, token: None };
         let mut from = BufReader::new(&body[..]);
         let dir = Folder::new().unwrap();
         let mut pieces = Pieces { from: Body::new(&mut from, &head), piece: Vec::new(), at: 0 };
@@ -562,13 +677,29 @@ mod tests {
         assert_eq!(std::fs::read(dir.0.join("IMG ñ.JPG")).unwrap(), photo);
         assert_eq!(std::fs::read(dir.0.join("Trip/a.txt")).unwrap(), b"hi");
         assert!(!dir.0.join("link").exists(), "links don't come along");
-        assert_eq!(dir.tops().unwrap().len(), 2);
+        assert_eq!(dir.tops().unwrap().len(), 2, "and neither do the Mac's own notes");
         let mut rest = String::new();
         from.read_to_string(&mut rest).unwrap();
         assert_eq!(rest, "POST next", "the next request on the same line");
         let gone = dir.0.clone();
         drop(dir);
         assert!(!gone.exists());
+    }
+
+    #[test]
+    fn files_from_several_folders_lose_their_paths() {
+        let (from, to) = (Folder::new().unwrap(), Folder::new().unwrap());
+        for place in ["Users/me/a.txt", "private/tmp/a.txt", "private/tmp/other.txt"] {
+            std::fs::create_dir_all(from.0.join(place).parent().unwrap()).unwrap();
+            std::fs::write(from.0.join(place), place).unwrap();
+        }
+        let named = |name: &str, place: &str| Named { name: name.into(), place: place.into() };
+        gather(&from.0, &[named("a.txt", "./Users/me/a.txt"), named("a.txt", "./private/tmp/a.txt"), named("x", "../../etc/hosts"), named("..", "./private/tmp/other.txt")], &to.0).unwrap();
+        let mut got: Vec<_> = to.tops().unwrap().iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        got.sort();
+        assert_eq!(got, ["a (2).txt", "a.txt"]);
+        assert!(gather(&from.0, &[named("gone", "./gone")], &to.0).is_ok());
+        assert!(gather(&from.0, &[named("gone", "./gone")], &Folder::new().unwrap().0).is_err());
     }
 
     #[test]
@@ -580,6 +711,8 @@ mod tests {
             assert!(dir.tops().unwrap().is_empty());
         }
         let dir = Folder::new().unwrap();
+        unpack(&mut &[entry("Trip", 0o40755, b""), entry("TRAILER!!!", 0, b"")].concat()[..], &dir.0).unwrap();
+        assert!(!holds_files(&dir.0.join("Trip")), "only the shell of a folder");
         assert!(unpack(&mut &entry("cut", 0o100644, &[1; 50])[..120], &dir.0).is_err(), "it broke off");
         assert!(unpack(&mut &b"PK\x03\x04 a zip file"[..], &dir.0).is_err());
     }

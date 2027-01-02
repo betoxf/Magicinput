@@ -121,7 +121,9 @@
     const from = o.from || 'A nearby device', kind = kindOf(o.name || '');
     $('says').textContent = o.count > 1 ? `${from} would like to share ${o.count} ${kind ? kind + 's' : 'items'}.` : /^https?:/.test(o.name || '') ? `${from} would like to share a link: ${o.name}` : `${from} would like to share ${kind ? `a ${kind}` : `“${o.name || 'a file'}”`}.`;
     $('no').onclick = () => { tell('air_answer', false); leave(); };
-    $('yes').onclick = () => { tell('air_answer', true); $('choice').hidden = true; $('bar').hidden = false; $('says').textContent = `Receiving from ${from}…`; };
+    const receive = () => { $('choice').hidden = true; $('bar').hidden = false; $('says').textContent = `Receiving from ${from}…`; };
+    $('yes').onclick = () => { tell('air_answer', true); receive(); };
+    if (o.known) receive();
     open('offer', 54);
   };
 
@@ -183,7 +185,7 @@
     if (!chosen) { $('looking').hidden = false; $('looking').querySelector('u').hidden = true; $('hint').textContent = ok ? 'AirDrop was closed on the Mac.' : 'The Mac didn’t answer.'; }
   };
   window.sent = ok => { const b = ones.get(mac); if (b) state(b, ok ? 'Sent' : 'Failed'); };
-  addEventListener('keydown', e => { if (e.key === 'Escape') (card && card.id === 'offer' ? $('no') : $('close')).click(); });
+  addEventListener('keydown', e => { if (e.key === 'Escape') (card && card.id === 'offer' ? !$('choice').hidden && $('no') : $('close'))?.click?.(); });
   tell('air_ready');
 </script>
 </body>

@@ -1014,6 +1014,8 @@ fn pc_for_airdrop(st: &Option<status::Status>) -> Option<crate::circle::Pc> {
 /// Files for AirDrop, from Explorer's menu or the command line.
 pub fn share(paths: &[std::path::PathBuf]) {
     let paths: Vec<_> = paths.iter().filter_map(|p| std::path::absolute(p).ok()).collect();
+    #[cfg(target_os = "macos")]
+    let paths = crate::net::files::for_airdrop(paths);
     let message = json!({ "t": "share", "paths": paths });
     if Panel::connect().say(&message) {
         return;

@@ -266,10 +266,10 @@ pub struct Offering {
 
 #[cfg_attr(windows, allow(dead_code))]
 impl Offering {
-    pub fn new(addr: SocketAddr, code: &str, from: &str, names: &[String]) -> Res<Offering> {
+    pub fn new(addr: SocketAddr, code: &str, from: &str, names: &[String], known: bool) -> Res<Offering> {
         let (mut stream, mut noise) = connect(addr, code)?;
         let names = names.iter().take(MAX_FILES).cloned().collect();
-        write_msg(&mut stream, &mut noise, &Msg::Link(Link::Offered { from: from.into(), names }))?;
+        write_msg(&mut stream, &mut noise, &Msg::Link(Link::Offered { from: from.into(), names, known }))?;
         Ok(Offering { stream, noise })
     }
 
@@ -292,14 +292,16 @@ impl Offering {
     }
 }
 
-/// PC: the other half. Whoever uses it is asked at the top of the screen.
-pub(super) fn offered(stream: &mut TcpStream, noise: &mut TransportState, from: &str, names: &[String], core: &'static Core) -> Res<()> {
+/// PC: the other half. Whoever uses it is asked at the top of the screen, or only told about a
+/// `known` device.
+pub(super) fn offered(stream: &mut TcpStream, noise: &mut TransportState, from: &str, names: &[String], known: bool, core: &'static Core) -> Res<()> {
     const DECIDE: Duration = Duration::from_secs(90);
     const PATIENCE: Duration = Duration::from_secs(600);
     let asked = Instant::now();
-    let mut accept = false;
-    let talk = if core.paused() { None } else { Talk::open(&serde_json::json!({ "t": "offered", "from": from, "names": names })) };
+    let mut accept = known && !core.paused();
+    let talk = if core.paused() { None } else { Talk::open(&serde_json::json!({ "t": "offered", "from": from, "names": names, "known": known })) };
     while let Some(talk) = &talk
+        && !known
         && asked.elapsed() < DECIDE
     {
         // Taken back on the phone.
@@ -315,7 +317,7 @@ pub(super) fn offered(stream: &mut TcpStream, noise: &mut TransportState, from: 
             Err(_) => break,
         }
     }
-    info!("{from} offered {} item(s) with AirDrop: {}", names.len(), if accept { "accepted" } else { "not accepted" });
+    info!("{from} offered {} item(s) with AirDrop: {}", names.len(), if known { "a known device" } else if accept { "accepted" } else { "not accepted" });
     write_msg(stream, noise, &Msg::Answer { accept })?;
     if !accept {
         return Ok(());
@@ -370,6 +372,8 @@ pub(super) fn pass_on(stream: &mut TcpStream, noise: &mut TransportState, files:
     }
     let dir = passing_folder()?;
     let paths = save(stream, noise, files, &dir, &mut |_| {})?;
+    #[cfg(target_os = "macos")]
+    let paths = for_airdrop(paths);
     let talked = (|| -> Res<()> {
         let mut talk = Talk::open(&serde_json::json!({ "t": "airdrop", "paths": paths })).ok_or("the panel isn't there")?;
         loop {
@@ -394,6 +398,19 @@ pub(super) fn pass_on(stream: &mut TcpStream, noise: &mut TransportState, files:
         let _ = std::fs::remove_dir_all(dir);
     });
     talked
+}
+
+/// AirDrop sends nothing of a folder but its name when a program asks for it. So folders go zipped.
+#[cfg(target_os = "macos")]
+pub fn for_airdrop(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let zipped = |folder: &Path| {
+        let mut name = folder.file_name()?.to_os_string();
+        name.push(".zip");
+        let zip = passing_folder().ok()?.join(name);
+        let done = std::process::Command::new("/usr/bin/ditto").args(["-c", "-k", "--norsrc", "--keepParent"]).arg(folder).arg(&zip).status();
+        done.is_ok_and(|s| s.success()).then_some(zip)
+    };
+    paths.into_iter().map(|p| if p.is_dir() { zipped(&p).unwrap_or(p) } else { p }).collect()
 }
 
 /// A new folder for files that only pass through this Mac. Whatever was left behind goes.
@@ -485,6 +502,22 @@ mod tests {
         drop((sb, b));
         let (sent, seen) = sender.join().unwrap();
         (sent, saved, seen)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn folders_go_to_airdrop_zipped() {
+        let from = folder();
+        std::fs::create_dir(from.join("Trip ñ")).unwrap();
+        std::fs::write(from.join("Trip ñ/a.txt"), "hi").unwrap();
+        std::fs::write(from.join("b.txt"), "there").unwrap();
+        let ready = for_airdrop(vec![from.join("Trip ñ"), from.join("b.txt")]);
+        assert_eq!(ready[1], from.join("b.txt"));
+        assert_eq!(ready[0].file_name().unwrap(), "Trip ñ.zip");
+        let listed = std::process::Command::new("/usr/bin/zipinfo").arg("-1").arg(&ready[0]).output().unwrap();
+        assert_eq!(listed.stdout.iter().filter(|b| **b == b'\n').count(), 2, "the folder and its file");
+        std::fs::remove_dir_all(ready[0].parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(from).unwrap();
     }
 
     #[test]

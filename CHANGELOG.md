@@ -4,11 +4,13 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 ## [Unreleased]
 
+## [0.13.0] - 2027-01-02
+
 ### Added
 
 - **Copy on your iPhone, paste on the PC.** While you're working on the PC, text and pictures copied on a nearby iPhone, iPad or other Mac go on to the PC's clipboard.
 - **Copy on the PC, paste on your iPhone.** What you copy on the PC while the Mac controls it reaches the Mac at once, and from there your other Apple devices through Universal Clipboard.
-- **The PC in AirDrop.** The PC has a place of its own in the AirDrop sheet of your iPhone and iPad and in the Mac's AirDrop window. Choose it, accept on the PC, and the files drop in from the top of its screen, into Downloads. Only devices with the Mac's Apple Account see it.
+- **The PC in AirDrop.** The PC has a place of its own in the AirDrop sheet of your iPhone and iPad and in the Mac's AirDrop window. Choose it, and the files drop in from the top of the PC's screen, into Downloads. Your own devices are asked about once and then get straight through. Anyone else has to be accepted every time, and sees the PC only if the Mac's AirDrop is set to Everyone.
 - **AirDrop from the PC.** Right-click files in Explorer and choose **Send with AirDrop**. The window shows your Mac and everyone the Mac finds nearby, and the Mac's own AirDrop does the sending.
 - Files dragged to the Mac, and screenshots of the PC, have an **AirDrop** button on their card in the corner.
 - **Send to PC.** An AirDropped file that stays on the Mac shows up in the corner for a few seconds, where one click sends it on.
@@ -240,6 +242,7 @@ First public release (superseded by 0.1.1; its downloads were withdrawn).
 - Signed and notarized universal macOS app; Windows build with its own icon.
 
 
+[0.13.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.13.0
 [0.12.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.12.0
 [0.11.2]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.2
 [0.11.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.1

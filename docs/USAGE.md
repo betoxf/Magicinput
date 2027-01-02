@@ -89,9 +89,15 @@ If “Pasting from iPhone” stalls, bring the devices close together, copy agai
 
 Windows can't use AirDrop by itself, so the Mac lends a hand. Both computers need 0.13 or later, and the MagicInput icon has to be on.
 
-**To the PC.** Share something on your iPhone or iPad, tap **AirDrop** and choose the PC by its name, under **Other Devices**. The Mac's AirDrop window has it, too. A card comes down at the top of the PC's screen: click **Accept**, and the files land in Downloads. iPhone photos arrive as JPEG. The PC shows up while it's connected to the Mac, for devices that use the same Apple Account.
+**To the PC.** Share something on your iPhone or iPad, tap **AirDrop** and choose the PC by its name, under **Other Devices**. The Mac's AirDrop window has it, too. The files drop in from the top of the PC's screen, into Downloads. iPhone photos arrive as JPEG.
 
-**From the PC.** Right-click one or more files and choose **Send with AirDrop** (on Windows 11 under **Show more options**). Choose the Mac itself, or one of the devices it finds nearby. The Mac opens its own AirDrop window for that and closes it afterwards.
+The first time one of your own devices sends something, a card at the top asks: click **Accept**. After that it gets straight through. Links always ask. Anyone else's device has to be accepted every time.
+
+The PC shows up while it's connected to the Mac. Your own devices, with the Mac's Apple Account, always see it. Others see it only if AirDrop on the Mac is set to **Everyone**. MagicInput learns which account is yours when you open AirDrop on the Mac. Until then every device nearby sees the PC, and every offer asks.
+
+**From the PC.** Right-click one or more files and choose **Send with AirDrop** (on Windows 11 under **Show more options**). Choose the Mac itself, or one of the devices it finds nearby. The Mac opens its own AirDrop window for that and closes it afterwards. Folders go to other devices as a zip file.
+
+A folder shared from the Mac's Finder fails: macOS doesn't pass on what's in it. Drag it over the edge to the PC instead.
 
 **To the Mac.** When you AirDrop to the Mac while you're working on the PC, the files move on to the PC. If you were using the Mac, they stay there and show up in the corner for a few seconds: click **Send to PC** to send them on.
 

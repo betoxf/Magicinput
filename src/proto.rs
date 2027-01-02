@@ -117,9 +117,9 @@ pub enum Link {
     /// Take a screenshot there, and send it here.
     Screenshot(Shot),
     // From 0.13 on, each on a connection of its own:
-    /// Mac -> PC: a nearby Apple device wants to send these. Answered by whoever uses the PC. Then
-    /// they follow as a `Carry`.
-    Offered { from: String, names: Vec<String> },
+    /// Mac -> PC: a nearby Apple device wants to send these. Whoever uses the PC answers, unless
+    /// it's `known` as one of the owner's. Then they follow as a `Carry`.
+    Offered { from: String, names: Vec<String>, known: bool },
     /// PC -> Mac: files for AirDrop, as in a `Carry`. The Mac answers with who's `Nearby`, as
     /// often as that changes, until the PC makes its `Choice` or hangs up.
     AirDrop(Vec<(String, u64)>),

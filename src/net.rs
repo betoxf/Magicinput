@@ -347,8 +347,8 @@ impl Net {
         if let Msg::Link(Link::Carry(carry)) = first {
             return files::receive(&mut stream, &mut noise, carry, self.core);
         }
-        if let Msg::Link(Link::Offered { from, names }) = first {
-            return files::offered(&mut stream, &mut noise, &from, &names, self.core);
+        if let Msg::Link(Link::Offered { from, names, known }) = first {
+            return files::offered(&mut stream, &mut noise, &from, &names, known, self.core);
         }
         if let Msg::Link(Link::AirDrop(list)) = first {
             return files::pass_on(&mut stream, &mut noise, &list, self.core);

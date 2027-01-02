@@ -73,6 +73,11 @@ impl Corner {
                 let what = json!({ "thumb": v["thumb"], "video": v["video"], "name": name, "count": self.paths.len(), "button": button, "quiet": self.screenshot });
                 self.tell(format!("arrive({what})"));
             }
+            #[cfg(target_os = "macos")]
+            "shot_packed" => {
+                let opened = platform::airdrop(&Vec::<PathBuf>::deserialize(&v["paths"]).unwrap_or_default());
+                self.tell(format!("given({opened})"));
+            }
             "shot_given" => self.tell(format!("given({})", v["v"])),
             "shot_dropped" => {
                 self.dragging = false;
@@ -129,8 +134,11 @@ impl Corner {
             "shot_give" => match self.give {
                 #[cfg(target_os = "macos")]
                 Some(Give::AirDrop) => {
-                    let opened = platform::airdrop(&self.paths);
-                    self.tell(format!("given({opened})"));
+                    let (paths, p) = (self.paths.clone(), proxy.clone());
+                    std::thread::spawn(move || {
+                        let paths = files::for_airdrop(paths);
+                        let _ = p.send_event(UserEvent::Files(json!({ "t": "shot_packed", "paths": paths })));
+                    });
                 }
                 Some(Give::Peer) => self.send(proxy, st),
                 _ => {}

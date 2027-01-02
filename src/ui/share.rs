@@ -33,7 +33,9 @@ enum Doing {
     /// Files go out from here. The Mac learns about a choice through `choose`, and that the window
     /// was closed from its end.
     #[cfg_attr(not(windows), allow(dead_code))]
-    Sending { paths: Vec<PathBuf>, choose: Option<Sender<String>> },
+    /// `moving`: one has been made, and isn't through yet.
+    /// What its threads say carries `number`, so that an earlier window's can't end up in this one.
+    Sending { number: u64, paths: Vec<PathBuf>, choose: Option<Sender<String>>, moving: bool },
 }
 
 impl Share {
@@ -47,13 +49,14 @@ impl Share {
             "offered" => {
                 let Some(talk) = v["talk"].as_u64() else { return true };
                 // One question at a time.
-                if !matches!(self.doing, Doing::Nothing) {
+                if !self.make_room() {
                     talk::end(talk);
                     return true;
                 }
-                self.doing = Doing::Asked { talk, accepted: false };
+                let known = v["known"] == true;
+                self.doing = Doing::Asked { talk, accepted: known };
                 let names: Vec<String> = Vec::deserialize(&v["names"]).unwrap_or_default();
-                self.show(target, proxy, format!("offer({})", json!({ "from": v["from"], "name": names.first(), "count": names.len() })));
+                self.show(target, proxy, format!("offer({})", json!({ "from": v["from"], "name": names.first(), "count": names.len(), "known": known })));
             }
             "hung_up" => match self.doing {
                 Doing::Asked { talk, .. } if v["talk"] == talk => self.close(),
@@ -79,7 +82,7 @@ impl Share {
             }
             "share_all" => {
                 let paths = std::mem::take(&mut self.picked);
-                if paths.is_empty() || !matches!(self.doing, Doing::Nothing) {
+                if paths.is_empty() || !self.make_room() {
                     return true;
                 }
                 #[cfg(target_os = "macos")]
@@ -95,11 +98,20 @@ impl Share {
                     platform::airdrop_to(name);
                 }
             }
-            "share_thumb" if matches!(self.doing, Doing::Sending { .. }) => self.tell(format!("picture({})", v["v"])),
-            "look" if matches!(self.doing, Doing::Sending { .. }) => self.tell(format!("look({})", v["v"])),
-            "nearby" if matches!(self.doing, Doing::Sending { .. }) => self.tell(format!("nearby({})", v["devices"])),
-            "share_over" if matches!(self.doing, Doing::Sending { .. }) => self.tell(format!("over({})", v["ok"])),
-            "share_sent" if matches!(self.doing, Doing::Sending { .. }) => self.tell(format!("sent({})", v["ok"])),
+            "share_thumb" | "look" | "nearby" | "share_over" | "share_sent" if !matches!(self.doing, Doing::Sending { number, .. } if v["number"] == number) => {}
+            "share_thumb" => self.tell(format!("picture({})", v["v"])),
+            "look" => self.tell(format!("look({})", v["v"])),
+            t @ ("nearby" | "share_over" | "share_sent") => {
+                let Doing::Sending { moving, .. } = &mut self.doing else { return true };
+                // The choice itself isn't in the list yet, or says how it's going.
+                let going = |d: &Value| d["status"].as_str().is_some_and(|s| s.is_empty() || s.ends_with(['…', '.', '%']));
+                *moving &= t == "nearby" && v["devices"].as_array().is_some_and(|d| d.iter().all(going));
+                self.tell(match t {
+                    "nearby" => format!("nearby({})", v["devices"]),
+                    "share_over" => format!("over({})", v["ok"]),
+                    _ => format!("sent({})", v["ok"]),
+                });
+            }
             _ => return false,
         }
         let _ = st;
@@ -133,15 +145,16 @@ impl Share {
                 }
             }
             "air_choose" => {
-                let Doing::Sending { paths, choose } = &self.doing else { return true };
+                let Doing::Sending { number, paths, choose, moving } = &mut self.doing else { return true };
+                *moving = true;
                 let Some(name) = v.as_str() else {
                     // The Mac itself: straight to its Downloads.
-                    let (paths, p) = (paths.clone(), proxy.clone());
+                    let (number, paths, p) = (*number, paths.clone(), proxy.clone());
                     let address = st.as_ref().and_then(|s| s.peer_address.as_ref()?.parse().ok());
                     let linked = st.as_ref().is_some_and(|s| s.about.is_some());
                     std::thread::spawn(move || {
                         let sent = address.ok_or("not connected".into()).and_then(|a| files::send(a, &Config::load().code, Purpose::Drop, Batch::of_files(&paths, None)?, linked, &mut |_| {}));
-                        let _ = p.send_event(UserEvent::Files(json!({ "t": "share_sent", "ok": sent.unwrap_or(false) })));
+                        let _ = p.send_event(UserEvent::Files(json!({ "t": "share_sent", "number": number, "ok": sent.unwrap_or(false) })));
                     });
                     return true;
                 };
@@ -153,6 +166,18 @@ impl Share {
             _ => return false,
         }
         true
+    }
+
+    /// A window that's only still open goes. Not a question, or files on their way.
+    fn make_room(&mut self) -> bool {
+        match self.doing {
+            Doing::Nothing => true,
+            Doing::Sending { moving: false, .. } => {
+                self.close();
+                true
+            }
+            _ => false,
+        }
     }
 
     fn close(&mut self) {
@@ -190,14 +215,16 @@ impl Share {
         let photo = platform::account_picture().and_then(|p| shot::data_url(if p.starts_with(b"\x89PNG") { "png" } else { "jpeg" }, &p));
         let about = json!({ "mac": peer, "able": can, "name": name, "count": paths.len(), "look": look, "photo": photo, "user": std::env::var("USERNAME").ok() });
         let (tx, choices) = std::sync::mpsc::channel();
-        self.doing = Doing::Sending { paths: paths.clone(), choose: Some(tx) };
+        static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let number = NUMBER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.doing = Doing::Sending { number, paths: paths.clone(), choose: Some(tx), moving: false };
         self.show(target, proxy, format!("share({about})"));
         let p = proxy.clone();
         if let [path] = &paths[..] {
             let (path, p) = (path.clone(), proxy.clone());
             std::thread::spawn(move || {
                 if let Some(url) = shot::thumb(&path, 200) {
-                    let _ = p.send_event(UserEvent::Files(json!({ "t": "share_thumb", "v": url })));
+                    let _ = p.send_event(UserEvent::Files(json!({ "t": "share_thumb", "number": number, "v": url })));
                 }
             });
         }
@@ -211,14 +238,14 @@ impl Share {
                 Link::Nearby(mut devices) => {
                     // This PC is in the Mac's AirDrop, too.
                     devices.retain(|d| d.name != cfg.name);
-                    say(json!({ "t": "nearby", "devices": devices }));
+                    say(json!({ "t": "nearby", "number": number, "devices": devices }));
                 }
                 Link::Look(picture) => {
                     // For the next time, when the window comes up before the Mac has answered.
                     if let Some(file) = look_file() {
                         let _ = std::fs::write(file, &picture);
                     }
-                    say(json!({ "t": "look", "v": picture }));
+                    say(json!({ "t": "look", "number": number, "v": picture }));
                 }
                 _ => {}
             };
@@ -226,7 +253,7 @@ impl Share {
             if let Err(e) = &over {
                 eprintln!("AirDrop: {e}");
             }
-            say(json!({ "t": "share_over", "ok": over.is_ok() }));
+            say(json!({ "t": "share_over", "number": number, "ok": over.is_ok() }));
         });
     }
 }
@@ -290,4 +317,13 @@ fn watch(v: &Value) {
         }
         talk::end(talk);
     });
+}
+
+#[test]
+fn a_finished_window_makes_room_for_the_next_one() {
+    let sending = |moving| Share { doing: Doing::Sending { number: 1, paths: vec![], choose: None, moving }, ..Share::new() };
+    assert!(Share::new().make_room());
+    assert!(sending(false).make_room());
+    assert!(!sending(true).make_room(), "files are on their way");
+    assert!(!Share { doing: Doing::Asked { talk: 1, accepted: false }, ..Share::new() }.make_room());
 }
