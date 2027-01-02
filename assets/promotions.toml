@@ -17,3 +17,9 @@ id = "xatlas"
 title = "xAtlas"
 caption = "Bring your coding agents together in one workspace."
 url = "https://github.com/betoxf/xatlas"
+
+[[spotlight]]
+id = "teamschatbackup"
+title = "Teams Chat Backup"
+caption = "Save your Microsoft Teams chats as PDF, right in Chrome."
+url = "https://chromewebstore.google.com/detail/teams-chat-backup-export/ijpmkkmgpdjdjpgmochlhadmmdmmncjm"

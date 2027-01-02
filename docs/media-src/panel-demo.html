@@ -243,7 +243,7 @@
   .studioAction { color: var(--link); font-size: 11.5px; font-weight: 600; }
   #studioLink:hover .studioAction { text-decoration: underline; }
   .studioArt { display: none; width: 28%; height: 68px; position: absolute; right: 25px; top: 7px; }
-  #studio[data-id=usagebar] .usagebar, #studio[data-id=ucu] .ucu, #studio[data-id=xatlas] .xatlas { display: block; }
+  #studio[data-id=usagebar] .usagebar, #studio[data-id=ucu] .ucu, #studio[data-id=xatlas] .xatlas, #studio[data-id=teamschatbackup] .teamschatbackup { display: block; }
   #dismissStudio { position: absolute; top: 7px; right: 7px; color: var(--caption); }
   #dismissStudio:hover { background: var(--card-hover); }
   #studioControls:not([hidden]) { position: absolute; bottom: 3px; right: 16px; display: flex; align-items: center; }
@@ -383,6 +383,15 @@
         </g>
         <path d="M80 33q3 17 20 20Q83 56 80 73 77 56 60 53q17-3 20-20Z" fill="#5593ff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
         <path d="M62 28q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8Z" fill="#fff"/>
+      </svg>
+      <svg class="studioArt teamschatbackup" viewBox="0 0 108 82" aria-hidden="true">
+        <g transform="rotate(8 64 36)"><rect x="42" y="6" width="50" height="63" rx="8" fill="#1c8fff"/>
+          <rect x="47" y="11" width="40" height="53" rx="4" fill="#d9ecff"/><path d="M54 21h26M54 28h20" stroke="#8cc4ff" stroke-width="3.2" stroke-linecap="round"/>
+          <rect x="53" y="42" width="28" height="14" rx="4" fill="#e5484d"/><path d="M57.5 52.500v-7h2.500a2.2 2.2 0 0 1 0 4.400h-2.500M65 45.500v7h1.800a3.5 3.5 0 0 0 0-7zM77 45.500h-4v7m0-3.700h3.4" fill="none" stroke="#fff" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></g>
+        <g transform="rotate(-6 36 46)"><path d="M12 25h30a9 9 0 0 1 9 9v17a9 9 0 0 1-9 9H29L18 71V60h-6a9 9 0 0 1-9-9V34a9 9 0 0 1 9-9Z" fill="#0b1a33" opacity=".18"/>
+          <path d="M12 21h30a9 9 0 0 1 9 9v17a9 9 0 0 1-9 9H29L18 67V56h-6a9 9 0 0 1-9-9V30a9 9 0 0 1 9-9Z" fill="#16181d" stroke="#fff" stroke-width="2"/>
+          <path d="M14 33h26M14 43h16" stroke="#fff" stroke-width="3.6" stroke-linecap="round"/></g>
+        <circle cx="84" cy="64" r="11" fill="#1c8fff" stroke="#fff" stroke-width="2"/><path d="M84 58.500v9.500m-4-3.6 4 4 4-4" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
     </button>
     <div id="studioControls">
@@ -1106,6 +1115,7 @@ window.addEventListener('load', () => {
     { id: 'usagebar', title: 'Usagebar', caption: 'Track AI limits and reset times in your Mac menu bar.' },
     { id: 'ucu', title: 'Universal Computer Use', caption: 'Give your AI its own desktop while you keep working.' },
     { id: 'xatlas', title: 'xAtlas', caption: 'Bring your coding agents together in one workspace.' },
+    { id: 'teamschatbackup', title: 'Teams Chat Backup', caption: 'Save your Microsoft Teams chats as PDF, right in Chrome.' },
   ];
   sample.update = { state: params.has('windows') ? 'store' : 'idle' };
   sample.status = 'Connected to ' + sample.peer;

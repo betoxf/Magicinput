@@ -4,6 +4,10 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 ## [Unreleased]
 
+### Added
+
+- Spotlight has a card for Teams Chat Backup, which opens its Chrome Web Store page.
+
 ## [0.13.0] - 2027-01-02
 
 ### Added
