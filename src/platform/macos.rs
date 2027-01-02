@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use objc2::rc::autoreleasepool;
+use objc2_app_kit::NSSharingServiceDelegate;
+use objc2_foundation::NSObjectProtocol;
 
 use super::{MAGIC, core};
 use crate::core::LocalEvent;
@@ -631,8 +633,8 @@ pub fn airdrop(paths: &[std::path::PathBuf]) -> bool {
     use objc2_app_kit::{NSApplication, NSSharingService, NSSharingServiceNameSendViaAirDrop};
     use objc2_foundation::{NSArray, NSString, NSURL};
     thread_local! {
-        // It has to outlive its window.
-        static SERVICE: std::cell::RefCell<Option<Retained<NSSharingService>>> = const { std::cell::RefCell::new(None) };
+        // They have to outlive the window.
+        static SERVICE: std::cell::RefCell<Option<(Retained<NSSharingService>, Retained<Sharing>)>> = const { std::cell::RefCell::new(None) };
     }
     let Some(main) = objc2::MainThreadMarker::new() else { return false };
     let Some(service) = NSSharingService::sharingServiceNamed(unsafe { NSSharingServiceNameSendViaAirDrop }) else { return false };
@@ -643,9 +645,143 @@ pub fn airdrop(paths: &[std::path::PathBuf]) -> bool {
     }
     #[allow(deprecated)] // the panel is no regular app, and the window would open behind others
     NSApplication::sharedApplication(main).activateIgnoringOtherApps(true);
+    *AIRDROP.lock().unwrap() = (None, None);
+    let sharing = Sharing::new(main);
+    service.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*sharing)));
     unsafe { service.performWithItems(&files) };
-    SERVICE.set(Some(service));
+    SERVICE.set(Some((service, sharing)));
     true
+}
+
+/// How the AirDrop window's last choice went, and what it was.
+static AIRDROP: Mutex<(Option<bool>, Option<String>)> = Mutex::new((None, None));
+
+objc2::define_class!(
+    #[unsafe(super(objc2_foundation::NSObject))]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[name = "MagicInputSharing"]
+    struct Sharing;
+
+    unsafe impl NSObjectProtocol for Sharing {}
+
+    unsafe impl NSSharingServiceDelegate for Sharing {
+        #[unsafe(method(sharingService:didShareItems:))]
+        fn shared(&self, _: &objc2_app_kit::NSSharingService, _: &objc2_foundation::NSArray) {
+            AIRDROP.lock().unwrap().0 = Some(true);
+        }
+
+        #[unsafe(method(sharingService:didFailToShareItems:error:))]
+        fn failed(&self, _: &objc2_app_kit::NSSharingService, _: &objc2_foundation::NSArray, _: &objc2_foundation::NSError) {
+            AIRDROP.lock().unwrap().0 = Some(false);
+        }
+    }
+);
+
+impl Sharing {
+    fn new(main: objc2::MainThreadMarker) -> objc2::rc::Retained<Self> {
+        unsafe { objc2::msg_send![<Self as objc2::MainThreadOnly>::alloc(main), init] }
+    }
+}
+
+pub fn airdrop_result() -> Option<bool> {
+    AIRDROP.lock().unwrap().0
+}
+
+pub fn airdrop_chosen() -> Option<String> {
+    AIRDROP.lock().unwrap().1.clone()
+}
+
+/// Who's in our AirDrop window, as its circles say. `None` while there's no such window. Not on
+/// the main thread, which has to answer.
+pub fn airdrop_circles() -> Option<Vec<crate::proto::Device>> {
+    autoreleasepool(|_| {
+        let window = airdrop_window()?;
+        let device = |b: &objc2::runtime::AnyObject| {
+            let said = [ax_text(b, "AXTitle"), ax_text(b, "AXDescription"), ax_text(b, "AXValue")];
+            let name = said[..2].iter().flatten().find(|t| !t.is_empty())?.clone();
+            // The name comes first, then how it goes, if it says so at all.
+            let (name, status) = match name.split_once(", ") {
+                Some((n, s)) => (n.to_string(), s.to_string()),
+                None => (name, said[2].clone().unwrap_or_default()),
+            };
+            Some(crate::proto::Device { name, status })
+        };
+        Some(ax_find(&window, "AXScrollArea").iter().flat_map(|area| ax_find(area, "AXButton")).filter_map(|b| device(&b)).collect())
+    })
+}
+
+/// Click on one of its circles.
+pub fn airdrop_to(name: &str) {
+    AIRDROP.lock().unwrap().1 = Some(name.into());
+    let name = name.to_string();
+    std::thread::spawn(move || {
+        autoreleasepool(|_| {
+            let Some(window) = airdrop_window() else { return };
+            let all: Vec<_> = ax_find(&window, "AXScrollArea").iter().flat_map(|area| ax_find(area, "AXButton")).collect();
+            let named = |b: &&objc2::rc::Retained<objc2::runtime::AnyObject>| {
+                ["AXTitle", "AXDescription"].iter().filter_map(|a| ax_text(b, a)).any(|t| t == name || t.starts_with(&format!("{name}, ")))
+            };
+            if let Some(b) = all.iter().find(named) {
+                ax_press(b);
+            }
+        });
+    });
+}
+
+/// Close it without sending anything.
+pub fn airdrop_cancel() {
+    autoreleasepool(|_| {
+        let Some(window) = airdrop_window() else { return };
+        let circles: Vec<_> = ax_find(&window, "AXScrollArea").iter().flat_map(|area| ax_find(area, "AXButton")).collect();
+        if let Some(b) = ax_find(&window, "AXButton").iter().find(|b| !circles.iter().any(|c| unsafe { objc2::msg_send![&***b, isEqual: &**c] })) {
+            ax_press(b);
+        }
+    });
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXUIElementCreateApplication(pid: i32) -> *mut objc2::runtime::AnyObject;
+    fn AXUIElementCopyAttributeValue(element: *const objc2::runtime::AnyObject, name: *const objc2_foundation::NSString, value: *mut *mut objc2::runtime::AnyObject) -> i32;
+    fn AXUIElementPerformAction(element: *const objc2::runtime::AnyObject, name: *const objc2_foundation::NSString) -> i32;
+}
+
+fn ax_value(element: &objc2::runtime::AnyObject, name: &str) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    let mut value = null_mut();
+    let e = unsafe { AXUIElementCopyAttributeValue(element, &*objc2_foundation::NSString::from_str(name), &mut value) };
+    if e == 0 { unsafe { objc2::rc::Retained::from_raw(value) } } else { None }
+}
+
+fn ax_text(element: &objc2::runtime::AnyObject, name: &str) -> Option<String> {
+    Some(ax_value(element, name)?.downcast_ref::<objc2_foundation::NSString>()?.to_string())
+}
+
+fn ax_children(element: &objc2::runtime::AnyObject, name: &str) -> Vec<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    let list = ax_value(element, name);
+    list.as_ref().and_then(|l| l.downcast_ref::<objc2_foundation::NSArray>()).map(|l| l.to_vec()).unwrap_or_default()
+}
+
+/// Everything with this role inside.
+fn ax_find(element: &objc2::runtime::AnyObject, role: &str) -> Vec<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    let mut found = Vec::new();
+    let mut left = ax_children(element, "AXChildren");
+    for _ in 0..2000 {
+        let Some(e) = left.pop() else { break };
+        left.extend(ax_children(&e, "AXChildren"));
+        if ax_text(&e, "AXRole").as_deref() == Some(role) {
+            found.insert(0, e);
+        }
+    }
+    found
+}
+
+fn ax_press(element: &objc2::runtime::AnyObject) {
+    unsafe { AXUIElementPerformAction(element, &*objc2_foundation::NSString::from_str("AXPress")) };
+}
+
+fn airdrop_window() -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    let app = unsafe { objc2::rc::Retained::from_raw(AXUIElementCreateApplication(std::process::id() as i32)) }?;
+    ax_children(&app, "AXWindows").into_iter().find(|w| ax_text(w, "AXTitle").as_deref() == Some("AirDrop"))
 }
 
 /// Show a file in Finder.

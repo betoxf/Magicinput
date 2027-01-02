@@ -359,6 +359,11 @@ impl Core {
         self.st.lock().unwrap().peer.as_ref().map(|p| p.os)
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the AirDrop relay
+    pub fn peer_has(&self, version: &str) -> bool {
+        self.st.lock().unwrap().about.as_ref().is_some_and(|a| !crate::update::newer(version, &a.version))
+    }
+
     /// Whether the other computer is on 0.12 or later.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the AirDrop relay
     pub fn linked(&self) -> bool {

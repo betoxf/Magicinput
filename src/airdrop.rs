@@ -86,7 +86,7 @@ pub fn watch(core: &'static Core, net: Arc<Net>) {
         let setting = Config::read().map(|c| if c.paused { AirDrop::Never } else { c.airdrop }).unwrap_or_default();
         let force = offer(setting, core.peer_os(), core.using_peer());
         if force == Some(true) && core.linked() {
-            match net.send_files(Purpose::Drop, &ready) {
+            match net.send_files(if core.peer_has("0.13.0") { Purpose::AirDropped } else { Purpose::Drop }, &ready) {
                 Ok(true) => {
                     info!("{} AirDropped file(s) moved to the other computer's Downloads", ready.len());
                     for p in &ready {

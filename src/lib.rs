@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "macos")]
 mod airdrop;
+#[cfg(target_os = "macos")]
+mod circle;
 mod config;
 mod core;
 mod geom;
@@ -73,6 +75,11 @@ enum Cmd {
         #[arg(long)]
         restart: bool,
     },
+    /// Send files with AirDrop (from a PC: through the Mac)
+    Airdrop {
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
+    },
     /// Show the business license, or activate a license key from your download page
     License { key: Option<String> },
 }
@@ -86,6 +93,7 @@ pub fn main_with(settings: fn(bool)) {
     match cli.cmd.unwrap_or(Cmd::Settings { background: false }) {
         Cmd::Settings { background } => settings(background),
         Cmd::Run => run(cfg),
+        Cmd::Airdrop { files } => ui::share(&files),
         Cmd::Pair { code } => {
             match code {
                 Some(c) => {

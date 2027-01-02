@@ -1,6 +1,6 @@
 [package]
 name = "magicinput"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2024"
 description = "Share one keyboard and mouse between two Macs or a Mac and a Windows PC"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -45,6 +45,11 @@ windows = { version = "0.62", features = ["ApplicationModel"] }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSColor", "NSControl", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSScreen", "NSSharingService", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWorkspace", "block2", "objc2-core-foundation"] }
+# The PC's own place in AirDrop (circle.rs).
+flate2 = "1"
+plist = { version = "1", default-features = false }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSGeometry", "NSEnumerator", "NSURL", "NSDictionary", "NSData"] }
 
 [profile.release]

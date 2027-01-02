@@ -45,6 +45,12 @@ pub fn from_service(message: &Value) -> bool {
     let downloads = || directories::UserDirs::new().and_then(|d| d.download_dir().map(PathBuf::from));
     match message["t"].as_str() {
         Some("near" | "gone" | "arriving" | "progress" | "lost" | "shot_soon") => true,
+        // Both only ask: someone still has to click on the card that comes up.
+        Some("offered" | "share") => true,
+        #[cfg(target_os = "macos")]
+        Some("choice") => true,
+        #[cfg(target_os = "macos")]
+        Some("airdrop") => files::passing_folders().is_some_and(|dir| paths().iter().all(|p| p.starts_with(&dir) && !p.components().any(|c| c == std::path::Component::ParentDir))),
         Some("landed") => all_in(downloads()),
         Some("shot") => match message["kind"].as_str() {
             Some("screenshot") => all_in(Some(crate::shot::own_folder())),
@@ -210,7 +216,8 @@ impl Flight {
                 self.catcher = None;
                 self.shine(light, side, target, proxy);
                 self.doing = Doing::Receiving;
-                self.tell(format!("arrive({})", json!({ "side": side, "peer": peer, "middle": middle, "name": v["name"], "count": v["count"] })));
+                let peer = v["from"].as_str().unwrap_or(&peer);
+                self.tell(format!("arrive({})", json!({ "side": side, "peer": peer, "middle": middle, "name": v["name"], "count": v["count"], "airdrop": v["airdrop"] })));
             }
             "landed" => {
                 let paths: Vec<PathBuf> = Vec::deserialize(&v["paths"]).unwrap_or_default();
