@@ -7,6 +7,11 @@ pub use crate::platform::{clipboard, core};
 thread_local! {
     static EVENTS: RefCell<Vec<LocalEvent>> = const { RefCell::new(Vec::new()) };
     static ASLEEP: Cell<bool> = const { Cell::new(false) };
+    static LAST_GRAB_END: Cell<Option<(f64, f64, bool)>> = const { Cell::new(None) };
+}
+
+pub fn last_grab_end() -> Option<(f64, f64, bool)> {
+    LAST_GRAB_END.get()
 }
 
 /// While asleep the OS reports no displays at all.
@@ -28,7 +33,9 @@ pub fn displays() -> Vec<Rect> {
 }
 pub use displays as logical_displays;
 pub fn grab_begin() {}
-pub fn grab_end(_: f64, _: f64) {}
+pub fn grab_end(x: f64, y: f64, wake: bool) {
+    LAST_GRAB_END.set(Some((x, y, wake)));
+}
 pub fn warp(_: f64, _: f64) {}
 
 pub fn inject_move(x: f64, y: f64, dx: f64, dy: f64) -> bool {

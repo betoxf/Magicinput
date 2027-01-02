@@ -305,12 +305,17 @@ pub fn grab_begin() {
     hide_cursor();
 }
 
-pub fn grab_end(x: f64, y: f64) {
+pub fn grab_end(x: f64, y: f64, wake: bool) {
     GRABBED.store(false, Ordering::SeqCst);
     unsafe {
         SetCursorPos(x as i32, y as i32);
     }
     show_cursor();
+    // Nudge the pointer (tagged MAGIC_INFO so our hook ignores it) so Windows immediately
+    // repaints and unhides the restored cursor after keyboard-triggered recovery (Ctrl+Alt+Esc).
+    if wake {
+        send(&[mouse(1, 0, 0, MOUSEEVENTF_MOVE), mouse(-1, 0, 0, MOUSEEVENTF_MOVE)]);
+    }
 }
 
 const CURSOR_IDS: [u32; 13] = [

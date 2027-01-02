@@ -1063,10 +1063,10 @@ impl Core {
             }
             _ => geom::entry_point(&st.displays, st.active_side, ratio, 2.0),
         };
-        self.release_grab(st, p);
+        self.release_grab(st, p, false);
     }
 
-    fn release_grab(&self, st: &mut State, p: (f64, f64)) {
+    fn release_grab(&self, st: &mut State, p: (f64, f64), wake: bool) {
         self.mode.store(LOCAL, Ordering::SeqCst);
         st.cur = p;
         st.last_switch = Instant::now();
@@ -1075,10 +1075,7 @@ impl Core {
         st.push = EdgePush::default();
         st.keys_to_peer = false;
         st.keyboard_claimed = false;
-        // State-machine tests must never warp or hide the real pointer.
-        if !cfg!(test) {
-            platform::grab_end(p.0, p.1);
-        }
+        platform::grab_end(p.0, p.1, wake);
     }
 
     #[cfg(target_os = "macos")]
@@ -1095,8 +1092,8 @@ impl Core {
         }
         match self.mode.load(Ordering::SeqCst) {
             REMOTE => {
-                let center = st.displays.first().map(|d| (d.x + d.w / 2.0, d.y + d.h / 2.0)).unwrap_or((0.0, 0.0));
-                self.release_grab(st, center);
+                let center = geom::center(&st.displays);
+                self.release_grab(st, center, true);
             }
             CONTROLLED => {
                 self.mode.store(LOCAL, Ordering::SeqCst);
@@ -2093,5 +2090,32 @@ mod tests {
         let (core, rx) = connected(true);
         core.on_local_input(LocalEvent::Button { button: Button::Left, down: true });
         assert!(rx.try_recv().is_err(), "each keyboard stays on its own computer");
+    }
+
+    #[test]
+    fn recover_centers_on_main_display_and_wakes_cursor_while_come_home_does_not() {
+        let (core, _rx) = connected(true);
+        {
+            let mut st = core.st.lock().unwrap();
+            st.displays = vec![
+                Rect { x: -1920.0, y: 0.0, w: 1920.0, h: 1080.0 },
+                Rect { x: 0.0, y: 0.0, w: 2560.0, h: 1440.0 },
+            ];
+            st.displays_at = Instant::now();
+            core.mode.store(REMOTE, Ordering::SeqCst);
+            assert!(core.recover(&mut st, "escape hotkey"));
+        }
+        assert_eq!(platform::last_grab_end(), Some((1280.0, 720.0, true)));
+
+        let (core2, _rx2) = connected(true);
+        {
+            let mut st = core2.st.lock().unwrap();
+            st.displays = vec![Rect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }];
+            st.displays_at = Instant::now();
+            st.active_side = Side::Right;
+            core2.mode.store(REMOTE, Ordering::SeqCst);
+            core2.come_home(&mut st, 0.5);
+        }
+        assert_eq!(platform::last_grab_end().map(|(_, _, wake)| wake), Some(false));
     }
 }
