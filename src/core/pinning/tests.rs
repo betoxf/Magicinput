@@ -160,6 +160,7 @@ fn disconnect_during_a_drag_releases_everything_and_cannot_replay_a_saved_pin() 
     for can_pin in [false, true] {
         let (tx, rx) = crossbeam_channel::unbounded();
         owner.on_connect(Peer { can_pin, name: "New".into(), os: Os::Mac, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Link(_))), "its introduction");
         owner.reload(stale.clone());
         assert_eq!(owner.status().input_ticket.is_some(), can_pin);
         if !can_pin {
@@ -252,9 +253,16 @@ fn shaking_a_pinned_pointer_releases_it_without_a_keyboard_or_peer_response() {
     request(&source, POINTER, false);
     assert_eq!(rx.try_recv().unwrap(), Msg::Pin(POINTER));
     drop(rx);
-    for dx in [150.0, -150.0, 150.0, -150.0, 150.0] {
-        assert!(source.on_local_input(LocalEvent::Move { x: 0.0, y: 0.0, dx, dy: 0.0 }));
-    }
+    let shake = || {
+        for dx in [150.0, -150.0, 150.0, -150.0, 150.0] {
+            assert!(source.on_local_input(LocalEvent::Move { x: 0.0, y: 0.0, dx, dy: 0.0 }));
+        }
+    };
+    shake();
+    assert_eq!(source.status().sending, POINTER, "the peer still answers");
+    source.st.lock().unwrap().shake = Shake::default();
+    *source.heard.lock().unwrap() -= SILENT;
+    shake();
     assert!(!source.is_remote());
     assert_eq!(source.status().sending, NONE);
     assert!(!source.on_local_input(button(true)));

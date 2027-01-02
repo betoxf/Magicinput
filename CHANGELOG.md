@@ -4,9 +4,28 @@ All notable changes to MagicInput are documented here. The project follows [Sema
 
 ## [Unreleased]
 
+## [0.12.0] - 2027-01-02
+
 ### Added
 
-- **Report a problem**, at the bottom of the panel and in the menu bar / tray menu, opens a GitHub bug report with your MagicInput and system versions filled in. Nothing else (names, pairing code, logs) goes into the link.
+- **Drag files to the other computer.** Drag them towards the edge that leads there: light comes up as you get closer. Let go, and they fly across to Downloads, which opens with the file selected. Works in both directions, with folders, and while one computer controls the other.
+- **Copied pictures, screenshots and files** come along when the pointer crosses, like text, up to 25 MB. Bigger ones can be dragged.
+- **Screenshots of the other computer** with the keys you know. While the Mac's keyboard controls the PC, ⌘⇧3 takes the screen, ⌘⇧4 an area and ⌘⇧5 opens the recorder there. From a PC's keyboard, PrtSc, Win+Shift+S and Win+Shift+R do the same on the Mac. The picture is saved in Downloads there and with your own screenshots here, and shows up in the corner, where you can open it or drag it into any app.
+- **Report a problem**, at the bottom of the panel and in the menu bar / tray menu, sends a short note to Bullfighter Studio. No account needed, and an email address only if you'd like an answer. It carries the MagicInput and system versions, and nothing else (no names, pairing code or logs). GitHub is still one click away.
+- **Update both** downloads a new version on both computers while you keep working. **Restart both** then switches them over, and they reconnect by themselves. Either computer can start it, and each one downloads and verifies its own copy. A Mac update must carry the same Developer ID signature, and a Windows one must match the release's checksum.
+- **Pause** replaces the power button while MagicInput runs. It pauses both computers, and either one resumes them. To stop MagicInput from starting at login, right-click its icon.
+- Pause, clipboard, the ⌘/Ctrl swap and the update settings are now shared: changing one changes it on both computers.
+- A small notice next to the icon tells you about a new version. MagicInput now checks once a day, not only when you open the panel. Checks are on for new installations; existing ones keep their setting.
+- **Update on restart** (off by default) installs a new version by itself the next time you sign in. It waits for the following restart if you're using the other computer at that moment.
+- `magicinput update` does the same from the command line.
+- The service log shows the time (UTC) of each line.
+
+### Fixed
+
+- Moving the pointer quickly from side to side on the other computer no longer sends it home. That gesture now only works when the connection has stalled. Control+Option+Esc (Ctrl+Alt+Esc) always works.
+- A mouse sensor that trembles, or a program that moves the pointer or clicks, no longer takes control back from the other computer. Moving or clicking this computer's own mouse still does.
+- The Windows panel no longer has pale strips at its sides or ends under the taskbar.
+- Settings can no longer be lost if the panel and the service save them at the same moment.
 
 ## [0.11.2] - 2026-12-30
 
@@ -208,6 +227,7 @@ First public release (superseded by 0.1.1; its downloads were withdrawn).
 - Signed and notarized universal macOS app; Windows build with its own icon.
 
 
+[0.12.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.12.0
 [0.11.2]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.2
 [0.11.1]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.1
 [0.11.0]: https://github.com/betoxf/Magicinput/releases/tag/v0.11.0

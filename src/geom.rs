@@ -81,6 +81,18 @@ pub fn at_edge(ds: &[Rect], x: f64, y: f64, side: Side) -> bool {
     on_edge && !in_any(ds, bx, by)
 }
 
+/// The display the point is on, if its `side` is an outer edge and at most `within` away.
+pub fn near_edge(ds: &[Rect], x: f64, y: f64, side: Side, within: f64) -> Option<Rect> {
+    let d = display_for(ds, x, y)?;
+    let (away, ex, ey) = match side {
+        Side::Left => (x - d.x, d.x, y),
+        Side::Right => (d.right() - x, d.right(), y),
+        Side::Top => (y - d.y, x, d.y),
+        Side::Bottom => (d.bottom() - y, x, d.bottom()),
+    };
+    (away <= within && at_edge(ds, ex, ey, side)).then_some(d)
+}
+
 /// Position along the `side` edge as 0..1 of the whole arrangement.
 pub fn ratio_on_side(ds: &[Rect], x: f64, y: f64, side: Side) -> f64 {
     let Some(u) = union(ds) else { return 0.5 };

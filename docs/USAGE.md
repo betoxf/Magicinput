@@ -12,8 +12,8 @@
 - **Auto** lets you cross by pushing past the left or right edge. Drag the other computer to pin it above, below or beside your screens. The pointer then crosses only where the screens touch.
 - **Crossing** is instant, with a small gap between the screens: just touching the edge or sliding along it keeps you where you are. Update both computers to get this in both directions.
 - **Sidecar** adds an iPad as a display of your Mac. Drag it to line it up with your other screens. The iPad needs no separate app.
-- **Clipboard** shares copied text. The two sliders adjust incoming pointer and scrolling speed on this computer.
-- **Menu bar** or **Tray icon** keeps the panel handy. Reopen MagicInput from Applications or the Start menu if you hide the icon. The power button turns sharing and startup at login on or off.
+- **Clipboard** shares copied text, pictures and files. The two sliders adjust incoming pointer and scrolling speed on this computer.
+- **Menu bar** or **Tray icon** keeps the panel handy. Reopen MagicInput from Applications or the Start menu if you hide the icon.
 - To stop sharing on this computer, right-click the icon and choose **Quit MagicInput** on Mac or **Exit MagicInput** on Windows. Reopen the app to resume. Quitting preserves your pairing and start-at-login setting.
 
 A deliberate local mouse movement or click returns control to that computer. Typing doesn’t, so you can use the Mac’s keyboard together with the PC’s mouse, or the reverse. When that mouse crosses back, the keyboard follows it. Click or move the local mouse to bring the keyboard back. If a computer has no keyboard, clicking a text field with its mouse lets you type there with the other computer’s keyboard. After you use a local keyboard, clicking no longer moves the other one. Keyboards then only follow a pointer that crosses. To keep each keyboard on its own computer in both cases, set `keyboard_follows_click = false` in the configuration file on both computers.
@@ -32,9 +32,41 @@ While anything is pinned, automatic edge switching and keyboard sharing by click
 
 Each choice applies to the whole group on that computer. Two mice attached to the same PC travel together. Trackpads support movement, clicks, dragging and scrolling. MagicInput sends desktop events. The other computer won't see a new Bluetooth or USB device or receive native multi-finger gestures such as pinch to zoom.
 
+## Move files, pictures and screenshots
+
+**Drag** files or folders towards the edge where the other computer is. Light comes up at the edge as you get closer. Let go at the edge, and they land in the other computer's Downloads folder, which opens with the first one selected. This also works for files on the computer you're controlling. The MagicInput icon has to be on for it. Only files let go right at the edge, next to the light, are sent.
+
+**Copy** a screenshot, a picture or files on one computer, move the pointer to the other one and paste. Together they can be up to 25 MB. Pictures paste into apps, files into Finder or Explorer. The **Clipboard** button turns this off along with copied text.
+
+The first time, macOS may ask whether MagicInput can use files in your Desktop, Documents or Downloads folder. Both computers need this version. An older one still takes dragged files, one by one.
+
+## Screenshots of the other computer
+
+While your keyboard is on the other computer, its usual screenshot keys work on that one:
+
+| | Mac keyboard | PC keyboard |
+| --- | --- | --- |
+| The whole screen | ⌘⇧3 | PrtSc |
+| An area | ⌘⇧4 | Win+Shift+S |
+| Record the screen | ⌘⇧5 | Win+Shift+R |
+
+The other computer uses its own tool, so choose the area or start the recording there. The result is saved in its Downloads folder and comes here, too: with your own screenshots, and for a few seconds in the corner. Click the picture to open it, drag it into a folder or any app, or push it aside. Press Esc to cancel.
+
+Recording needs Windows 11. On a Mac, the picture arrives faster if MagicInput is allowed under **Privacy & Security → Screen & System Audio Recording**; without it, the Mac's own screenshot arrives once its thumbnail is gone. Both computers need this version.
+
+## Pause, update and restart both computers
+
+The button at the top of the panel pauses sharing on both computers. The pointer and keyboard go home and nothing crosses over until you press play on either one. They stay connected in the meantime.
+
+When there's a new version, **Update both** gets it ready on both computers. Nothing stops while it downloads. **Restart both** installs it, and they reconnect within seconds. If one of them can't update, the other still does, and **Try again** works from either side.
+
+Both computers need this version for that. An older one keeps working, but updates separately, and only its crossings are paused.
+
+To turn MagicInput off completely, right-click its icon and choose **Turn Off and Don’t Start at Login** (**at Sign-in** on Windows). **Quit** stops it until you open it again or sign in.
+
 ## If the pointer gets stuck
 
-On the computer whose mouse or trackpad you’re using, press **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows. On the Mac, hold the shortcut for a second if a quick press doesn’t work. You can also shake the mouse or swipe the trackpad briskly from side to side, making five broad strokes. Both gestures work locally, even if the other computer stops responding. After an emergency return, crossing pauses for two seconds.
+On the computer whose mouse or trackpad you’re using, press **Control + Option + Esc** on Mac or **Ctrl + Alt + Esc** on Windows. On the Mac, hold the shortcut for a second if a quick press doesn’t work. If the connection to the other computer stalls, you can also shake the mouse or swipe the trackpad briskly from side to side, making five broad strokes. Otherwise shaking does nothing special, so you can wiggle the pointer to find it. Both ways back work locally. After an emergency return, crossing pauses for two seconds.
 
 If a Windows app confines the cursor to its window, repeated blocked moves can return control automatically. MagicInput leaves the app’s mouse restrictions in place.
 

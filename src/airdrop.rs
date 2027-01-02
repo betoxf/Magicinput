@@ -76,7 +76,7 @@ pub fn watch(core: &'static Core, net: Arc<Net>) {
         });
 
         for p in ready {
-            let setting = Config::read().map(|c| c.airdrop).unwrap_or_default();
+            let setting = Config::read().map(|c| if c.paused { AirDrop::Never } else { c.airdrop }).unwrap_or_default();
             let Some(force) = offer(setting, core.peer_os(), core.using_peer()) else { continue };
             let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
             match net.send_file(&p, force) {

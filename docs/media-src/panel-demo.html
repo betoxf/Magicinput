@@ -73,8 +73,8 @@
     /* Stop closed sheets from stacking their shadows over the footer. */
     visibility: hidden; opacity: 0; transform: translateY(calc(100% + 16px));
     transition: transform .28s cubic-bezier(.2,.9,.3,1), opacity .2s, visibility 0s .28s; }
-  .panel.pairing .scrim, .panel.licensing .scrim, .panel.updates .scrim, .panel.privacy .scrim, .panel.inputs .scrim { opacity: 1; pointer-events: auto; }
-  .panel.pairing #sheet, .panel.licensing #psheet, .panel.updates #usheet, .panel.privacy #privacySheet, .panel.inputs #inputSheet {
+  .panel.pairing .scrim, .panel.licensing .scrim, .panel.updates .scrim, .panel.report .scrim, .panel.privacy .scrim, .panel.inputs .scrim { opacity: 1; pointer-events: auto; }
+  .panel.pairing #sheet, .panel.licensing #psheet, .panel.updates #usheet, .panel.report #reportSheet, .panel.privacy #privacySheet, .panel.inputs #inputSheet {
     visibility: visible; opacity: 1; transform: none; transition-delay: 0s; }
   #inputSheet { max-height: calc(100% - 16px); overflow-y: auto; }
   #inputTarget, #inputSource { overflow-wrap: anywhere; margin: 0 3px 10px; }
@@ -258,6 +258,18 @@
   #studioClosed button { color: var(--text); font: inherit; font-weight: 550; padding: 3px; background: none; border: 0; }
   #studioClosed button:hover { text-decoration: underline; }
   #updateState { font-size: 12px; font-weight: 550; }
+  #reportSheet textarea { display: block; width: 100%; height: 96px; resize: none; }
+  #reportSheet textarea, #reportSheet input { font: inherit; color: var(--text); background: none; border: 0; outline: none; padding: 0; user-select: text; -webkit-user-select: text; }
+  #reportSheet input { flex: 1; min-width: 0; }
+  #reportSheet ::placeholder { color: var(--faint); }
+  #reportActions { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
+  #reportSent { padding: 26px 12px; text-align: center; }
+  #reportSent svg { width: 40px; height: 40px; margin-bottom: 8px; }
+  #reportSent path { stroke-dasharray: 20; animation: tick .4s .1s ease-out backwards; }
+  @keyframes tick { from { stroke-dashoffset: 20; } }
+  #reportActions #reportGithub { color: var(--muted); font-size: 11.5px; }
+  #reportForm[hidden], #reportSent[hidden] { display: none; }
+  #whatsNew, #updateNote, #reportGithub { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -272,7 +284,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>
     </button>
     <button class="power" id="power" title="Start at login">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3.5v8"/><path d="M6.3 6.8a7.6 7.6 0 1 0 11.4 0"/></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path id="powerIcon" stroke-linejoin="round"/></svg>
     </button>
   </header>
 
@@ -395,6 +407,9 @@
     <div class="footerLinks">
       <button id="plink"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8l2 2 4-4"/></svg><span id="planLabel"></span></button>
       <button id="updates" title="Check GitHub for new releases">Check for updates</button>
+    </div>
+    <div class="footerLinks">
+      <button id="report">Report a problem</button>
       <button id="privacy">Privacy</button>
     </div>
   </footer>
@@ -462,15 +477,36 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
     <div class="card">
       <div class="row">
-        <div class="grow"><div id="updateState" role="status"></div><div class="pdesc" id="installed"></div></div>
+        <div class="grow"><div id="updateState" role="status"></div><div class="pdesc"><span id="installed"></span> <button id="whatsNew" hidden>What’s new</button></div></div>
         <button class="btn primary" id="updateAction">Check again</button>
       </div>
       <label class="row">
         <input type="checkbox" id="checkUpdates">
-        <span>Automatically check for updates</span>
+        <span>Automatically check for updates<span class="pdesc" style="display:block">Asks GitHub once a day and tells you about a new version.</span></span>
+      </label>
+      <label class="row">
+        <input type="checkbox" id="autoUpdate">
+        <span>Update on restart<span class="pdesc" style="display:block">Installs a new version by itself the next time you sign in.</span></span>
       </label>
     </div>
-    <div class="sheethint">When enabled, MagicInput checks GitHub as you open the panel. You choose when to download.</div>
+    <div class="sheethint" id="updateBoth" hidden></div>
+    <div class="sheethint"><button id="updateNote">Something not right? Send a note</button></div>
+  </div>
+  <div class="sheet" id="reportSheet" role="dialog" aria-modal="true" aria-labelledby="reportTitle" inert>
+    <div class="sheethead"><span id="reportTitle">Report a problem</span><button class="x" id="reportClose" aria-label="Close report">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
+    <div id="reportForm">
+      <div class="card">
+        <div class="row"><textarea id="note" maxlength="4000" placeholder="What happened, or what would you like?" aria-label="Your note"></textarea></div>
+        <div class="row"><input id="noteEmail" type="email" maxlength="200" placeholder="Email, if you’d like an answer" aria-label="Your email, optional" spellcheck="false"></div>
+      </div>
+      <div class="pdesc" id="reportInfo" style="margin: 8px 4px 0"></div>
+      <div id="reportActions"><button id="reportGithub" class="pdesc">Use GitHub instead</button><button class="btn primary" id="sendNote" disabled>Send</button></div>
+    </div>
+    <div id="reportSent" role="status" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M7.5 12.5l3 3 6-6.5"/></svg>
+      <div><strong>Thank you!</strong></div><div class="pdesc">Your note is on its way to Bullfighter Studio.</div>
+    </div>
   </div>
   <div class="sheet" id="privacySheet" inert>
     <div class="sheethead"><span>Privacy</span><button class="x" id="privacyClose" aria-label="Close privacy">
@@ -479,6 +515,7 @@
       <div class="row"><div>Your devices connect directly
         <div class="pdesc">Your keystrokes, pointer movements and clipboard stay on your local network.</div>
       </div></div>
+      <div class="row pdesc" id="updatePrivacy">Update checks ask GitHub for the newest version once a day. You can turn them off under Check for updates. A note under Report a problem goes to Bullfighter Studio only when you send it.</div>
       <label class="row" id="usageRow" hidden>
         <input type="checkbox" id="shareUsage">
         <span>Share daily usage count
@@ -502,14 +539,21 @@
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   let S = null, walls = {}, ready = false, sentHeight = 0;
 
-  $('power').onclick = () => send('login', !S?.login);
+  // Off: turn on. Running: pause or resume both computers.
+  const ICONS = { power: 'M12 3.5v8M6.3 6.8a7.6 7.6 0 1 0 11.4 0', pause: 'M9 6v12M15 6v12', play: 'M8.5 5.5v13l10-6.5z' };
+  const powerAction = s => !s.running || s.waiting_for_permission ? 'power' : s.paused ? 'play' : 'pause';
+  $('power').onclick = () => {
+    const action = S && powerAction(S);
+    if (action === 'power') send('login', !S.login);
+    else if (action) send('pause', action === 'pause');
+  };
   const shortcut = s => s.os === 'mac' ? 'Control + Option + Esc' : 'Ctrl + Alt + Esc';
   const hasInputs = group => !!(group?.pointer || group?.keyboard);
   const pinned = s => hasInputs(s.sending) || hasInputs(s.receiving);
   let inputTicket, submittedAt = 0;
   const selection = () => ({ pointer: $('pinPointer').checked, keyboard: $('pinKeyboard').checked });
   function renderInputs(s, reset = false) {
-    const enabled = !!(s.peer && s.input_ticket);
+    const enabled = !!(s.peer && s.input_ticket && !s.paused);
     if (inputTicket !== s.input_ticket) {
       inputTicket = s.input_ticket;
       submittedAt = 0;
@@ -525,7 +569,7 @@
     $('inputs').classList.toggle('on', pinned(s));
     $('inputTarget').textContent = enabled
       ? 'Send from this ' + (s.os === 'mac' ? 'Mac' : 'PC') + ' to ' + s.peer
-      : s.peer ? 'Update MagicInput on both computers to pin inputs.' : 'Connect another computer to pin inputs.';
+      : s.paused ? 'Resume sharing to pin inputs.' : s.peer ? 'Update MagicInput on both computers to pin inputs.' : 'Connect another computer to pin inputs.';
     $('inputSource').hidden = !hasInputs(s.receiving);
     if (hasInputs(s.receiving)) {
       const group = s.receiving.pointer ? (s.receiving.keyboard ? 'pointer and keyboard' : 'pointer') : 'keyboard';
@@ -684,14 +728,44 @@
   };
   $('updates').onclick = () => {
     updates(true);
-    if (!['available', 'checking'].includes(S.update.state)) send('check_update');
+    if (!S.update.version && S.update.state !== 'checking') send('check_update');
   };
-  $('updateAction').onclick = () => send(S.update.state === 'available' ? 'update' : 'check_update');
+  $('updateAction').onclick = () => send(S.update.state === 'ready' ? 'restart' : S.update.version ? 'update' : 'check_update');
+  $('whatsNew').onclick = () => send('release_page');
   $('checkUpdates').onchange = () => send('check_updates', $('checkUpdates').checked);
+  $('autoUpdate').onchange = () => send('auto_update', $('autoUpdate').checked);
   $('usheetClose').onclick = () => updates(false);
-  $('scrim').onclick = () => { pairing(false); licensing(false); updates(false); privacy(false); inputs(false); };
+  $('scrim').onclick = () => { pairing(false); licensing(false); updates(false); reporting(false); privacy(false); inputs(false); };
   const PHINT = 'One license covers all your computers.';
   $('plink').onclick = () => licensing(true);
+  // The note stays in the form until it's really sent.
+  let noteState = '';
+  const mailOk = () => !$('noteEmail').value.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test($('noteEmail').value.trim());
+  function renderNote() {
+    $('sendNote').disabled = noteState === 'sending' || !$('note').value.trim() || !mailOk();
+    $('sendNote').textContent = noteState === 'sending' ? 'Sending…' : noteState === 'failed' ? 'Try again' : 'Send';
+    $('reportInfo').textContent = noteState === 'failed' ? 'That didn’t go through. Check your connection and try again.'
+      : 'Goes to Bullfighter Studio with your MagicInput version' + (S.partner ? 's' : '') + ' and ' + S.system + '. Nothing else is included.';
+    $('reportForm').hidden = noteState === 'sent';
+    $('reportSent').hidden = noteState !== 'sent';
+  }
+  window.reporting = on => {
+    if (on) { updates(false); if (noteState !== 'sending') noteState = ''; renderNote(); }
+    $('panel').classList.toggle('report', on);
+    $('reportSheet').inert = !on;
+    if (on) setTimeout(() => $('note').focus({ preventScroll: true }), 250);
+  };
+  window.noteSent = ok => {
+    noteState = ok ? 'sent' : 'failed';
+    if (ok) $('note').value = '';
+    renderNote();
+  };
+  $('note').oninput = $('noteEmail').oninput = () => renderNote();
+  $('sendNote').onclick = () => { noteState = 'sending'; renderNote(); send('note', { note: $('note').value, email: $('noteEmail').value }); };
+  $('note').onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !$('sendNote').disabled) $('sendNote').click(); };
+  $('report').onclick = $('updateNote').onclick = () => reporting(true);
+  $('reportClose').onclick = () => reporting(false);
+  $('reportGithub').onclick = () => send('report_github');
   $('buy').onclick = () => send('buy');
   $('licInput').oninput = () => { $('activate').disabled = !$('licInput').value.includes('.'); $('pHint').textContent = PHINT; };
   $('activate').onclick = () => send('license', $('licInput').value);
@@ -710,6 +784,7 @@
     if ($('panel').classList.contains('pairing')) pairing(false);
     else if ($('panel').classList.contains('licensing')) licensing(false);
     else if ($('panel').classList.contains('updates')) updates(false);
+    else if ($('panel').classList.contains('report')) reporting(false);
     else if ($('panel').classList.contains('privacy')) privacy(false);
     else if ($('panel').classList.contains('inputs')) inputs(false);
     else send('close');
@@ -866,6 +941,7 @@
     pairing(false);
     licensing(false);
     updates(false);
+    reporting(false);
     privacy(false);
     inputs(false);
     render(s);
@@ -884,6 +960,9 @@
       hint = s.login ? 'Waiting for the background service…' : 'Turn on MagicInput to share your pointer';
     } else if (s.waiting_for_permission) {
       hint = 'Allow Accessibility and Input Monitoring';
+    } else if (s.paused) {
+      dot += ' wait';
+      hint = s.peer && !s.linked ? 'Paused here. ' + s.peer + ' can’t cross over either' : 'Paused on both computers. Resume from either one';
     } else if (offline(s)) {
       dot += ' offline';
       if (!s.last_peer) text = 'Offline · Searching…';
@@ -898,8 +977,12 @@
     }
     $('dot').className = dot;
     if ($('status').textContent !== text) $('status').textContent = $('status').title = text;
-    $('power').classList.toggle('on', s.login);
-    $('power').title = s.login ? 'On, starts at login' : 'Off';
+    const action = powerAction(s);
+    $('powerIcon').setAttribute('d', ICONS[action]);
+    $('powerIcon').setAttribute('fill', action === 'play' ? 'currentColor' : 'none');
+    $('power').classList.toggle('on', action === 'power' ? s.login : action === 'pause');
+    $('power').title = action === 'pause' ? 'Pause both computers' : action === 'play' ? 'Resume both computers' : s.login ? 'Turn off' : 'Turn on';
+    $('power').setAttribute('aria-label', $('power').title);
 
     if (!drag) { S = s; view = null; drawArrange(); }
     renderInputs(s);
@@ -940,17 +1023,33 @@
     $('usageRow').hidden = !s.usage_available;
     $('usageOff').hidden = !!s.usage_available;
     $('shareUsage').checked = !!s.share_usage;
-    const available = state === 'available';
+    const offered = !!version, both = s.partner ? ' both' : '', busy = state === 'downloading' || state === 'restarting';
     $('updates').hidden = state === 'store';
-    $('updates').textContent = available ? 'Update to v' + version : 'Check for updates';
-    $('updates').classList.toggle('available', available);
-    $('installed').textContent = 'Installed version ' + s.version;
-    const message = available ? 'Version ' + version + ' is available'
-      : state === 'current' ? 'You’re up to date' : state === 'failed' ? 'Couldn’t check for updates' : 'Checking for updates…';
+    $('updates').textContent = state === 'downloading' ? 'Downloading…' : state === 'restarting' ? 'Restarting…'
+      : state === 'ready' ? 'Restart to update' : offered ? 'Update to v' + version : 'Check for updates';
+    $('updates').classList.toggle('available', offered);
+    const STEP = { downloading: ', downloading', ready: ', ready', installing: ', restarting', failed: ', couldn’t update' };
+    $('installed').textContent = s.partner
+      ? (mac ? 'This Mac ' : 'This PC ') + s.version + ' · ' + s.peer + ' ' + s.partner.version + (STEP[s.partner.step] || '')
+      : 'Installed version ' + s.version;
+    $('whatsNew').hidden = !offered;
+    const message = state === 'downloading' ? 'Downloading ' + version + '…'
+      : state === 'ready' ? 'Version ' + version + ' is ready'
+      : state === 'restarting' ? 'Restarting into ' + version + '…'
+      : state === 'update_failed' ? 'Couldn’t install the update'
+      : offered ? 'Version ' + version + ' is available'
+      : state === 'current' || state === 'updated' ? 'You’re up to date' : state === 'failed' ? 'Couldn’t check for updates' : 'Checking for updates…';
     if ($('updateState').textContent !== message) $('updateState').textContent = message;
-    $('updateAction').disabled = state === 'checking' || state === 'idle';
-    $('updateAction').textContent = available ? 'View release ↗' : state === 'failed' ? 'Try again' : 'Check again';
+    $('updateAction').disabled = busy || state === 'checking' || state === 'idle';
+    $('updateAction').textContent = state === 'available' ? 'Update' + both : state === 'ready' ? 'Restart' + both
+      : state === 'downloading' ? 'Downloading…' : state === 'restarting' ? 'Restarting…'
+      : state === 'failed' || state === 'update_failed' ? 'Try again' : 'Check again';
+    $('updateBoth').hidden = !s.peer;
+    $('updateBoth').textContent = s.partner ? 'These settings apply to both computers.' : (s.peer || '') + ' updates separately this time.';
     $('checkUpdates').checked = !!s.check_updates;
+    $('autoUpdate').checked = s.check_updates && s.auto_update;
+    $('autoUpdate').disabled = !s.check_updates;
+    $('updatePrivacy').hidden = state === 'store';
     $('pState').textContent = s.license ? 'Business license · ' + plan : 'Free for personal use';
     $('pDesc').textContent = s.license
       ? 'Active on this computer. Thank you for supporting MagicInput.'
@@ -986,13 +1085,13 @@ const params = new URLSearchParams(location.search);
 if (params.has('dark')) document.documentElement.classList.add('dark');
 window.addEventListener('load', () => {
   const sample = params.has('windows')
-    ? { os: 'windows', version: '0.11.2', name: 'Windows PC', code: 'K7QP-3MZD', swap: true, clipboard: true, tray: true,
-        mouse_speed: 1, scroll_speed: 1, login: true, running: true, peer: 'MacBook Pro', peer_os: 'Mac',
+    ? { os: 'windows', version: '0.12.0', name: 'Windows PC', code: 'K7QP-3MZD', swap: true, clipboard: true, tray: true,
+        mouse_speed: 1, scroll_speed: 1, login: true, running: true, linked: true, paused: false, peer: 'MacBook Pro', peer_os: 'Mac',
         controlling: false, controlled: false,
         screens: [{ x: 0, y: 0, w: 1707, h: 960, name: 'Display 1', id: 1, main: true }],
         peer_size: { w: 1512, h: 982 }, placement: { side: 'left', offset: 0, length: 960 } }
-    : { os: 'mac', version: '0.11.2', name: 'MacBook Pro', code: 'K7QP-3MZD', swap: true, clipboard: true, tray: true,
-        mouse_speed: 1.15, scroll_speed: 0.9, login: true, running: true, peer: 'Windows PC', peer_os: 'Windows',
+    : { os: 'mac', version: '0.12.0', name: 'MacBook Pro', code: 'K7QP-3MZD', swap: true, clipboard: true, tray: true,
+        mouse_speed: 1.15, scroll_speed: 0.9, login: true, running: true, linked: true, paused: false, peer: 'Windows PC', peer_os: 'Windows',
         controlling: params.has('controlling'), controlled: false,
         screens: [{ x: 0, y: 0, w: 1512, h: 982, name: 'Built-in', id: 1, main: true }, { x: 1512, y: 40, w: 1180, h: 820, name: 'iPad', id: 2, main: false }],
         peer_size: { w: 1707, h: 960 }, placement: { side: 'right', offset: 0, length: 960 } };
@@ -1016,4 +1115,6 @@ window.addEventListener('load', () => {
   if (params.has('pairing')) pairing(true);
 });
 </script></body>
+</html>
+
 </html>

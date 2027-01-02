@@ -36,11 +36,13 @@ The script runs the tests and builds:
 
 Then it tags `vX.Y.Z` and publishes the GitHub release with the notes, the disk image, the setup, the zip and the checksums. The README and bullfighterstudio.com link to `releases/latest/download/MagicInput.dmg` and `MagicInput-Setup.exe`, so they always get the newest version.
 
+**Update** in the app downloads `MagicInput-macOS.zip` or `MagicInput-Setup.exe` and checks it against `SHA256SUMS.txt`, so every release needs all three under these names. The Mac app must be signed with the same Developer ID team and bundle identifier, or installed copies refuse it.
+
 The notarization key is read from `MAGICINPUT_NOTARY_KEY`, `MAGICINPUT_NOTARY_KEY_ID` and `MAGICINPUT_NOTARY_ISSUER`, or from the `asc` CLI configuration. Never commit keys.
 
 ## 3. Homebrew
 
-Update `version` and `sha256` of `MagicInput-macOS.zip` (from `SHA256SUMS.txt`) in `Casks/magicinput.rb` here and in `betoxf/homebrew-tap`, then check:
+Update `version` and `sha256` of `MagicInput-macOS.zip` (from `SHA256SUMS.txt`) in `Casks/magicinput.rb` here and in `betoxf/homebrew-tap`. From the first release with in-app **Update**, the cask also needs `auto_updates true`. Then check:
 
 ```bash
 brew update && brew upgrade --cask magicinput   # or install

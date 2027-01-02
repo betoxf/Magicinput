@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,9 @@ use spake2::{Ed25519Group, Identity, Password, Spake2};
 
 use crate::config::{Config, normalize_code};
 use crate::core::{Core, Peer};
-use crate::proto::{Msg, Os, PROTOCOL_VERSION};
+use crate::proto::{Link, Msg, Os, PROTOCOL_VERSION};
+
+pub mod files;
 
 type Res<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -88,6 +90,13 @@ pub struct Net {
     pending: AtomicUsize,
 }
 
+static RUNNING: OnceLock<Arc<Net>> = OnceLock::new();
+
+/// The running service's network side.
+pub fn running() -> Option<&'static Arc<Net>> {
+    RUNNING.get()
+}
+
 pub fn start(cfg: Config, core: &'static Core) -> Res<Arc<Net>> {
     // Retry briefly: right after a restart the previous copy may still hold the port.
     let mut tries = 0;
@@ -137,6 +146,7 @@ pub fn start(cfg: Config, core: &'static Core) -> Res<Arc<Net>> {
 
     let n = net.clone();
     thread::spawn(move || n.dialer(changes));
+    let _ = RUNNING.set(net.clone());
     Ok(net)
 }
 
@@ -334,6 +344,9 @@ impl Net {
         if let Msg::Offer { name, size, force, idle_ms } = first {
             return receive_offer(&mut stream, &mut noise, &name, size, force, idle_ms);
         }
+        if let Msg::Link(Link::Carry(carry)) = first {
+            return files::receive(&mut stream, &mut noise, carry, self.core);
+        }
         let Msg::Hello { id, name, os, version, peer_side, screens, layout, layout_time, .. } = first else {
             return Err("expected hello".into());
         };
@@ -379,6 +392,7 @@ impl Net {
                 let frame = read_frame(&mut stream)?;
                 let mut buf = vec![0u8; frame.len()];
                 let n = noise.lock().unwrap().read_message(&frame, &mut buf)?;
+                self.core.heard();
                 match decode_msg(&buf[..n])? {
                     Msg::Ping => {}
                     m => {
@@ -419,12 +433,7 @@ impl Net {
     /// Offer a file to the other computer over a connection of its own. `force`: our user is
     /// working on the other computer. Returns whether it took the file and saved all of it.
     pub fn send_file(&self, path: &Path, force: bool) -> Res<bool> {
-        let addr = {
-            let active = self.active.lock().unwrap();
-            let Some(a) = active.as_ref() else { return Ok(false) };
-            let port = self.found.lock().unwrap().get(&a.peer_id).map(|f| f.port);
-            SocketAddr::new(a.stream.peer_addr()?.ip(), port.unwrap_or(self.cfg.read().unwrap().port))
-        };
+        let Some(addr) = self.peer_address() else { return Ok(false) };
         let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(FILE_TIMEOUT))?;
@@ -861,18 +870,22 @@ fn safe_name(name: &str) -> String {
 }
 
 /// `dir/name`, or `dir/name (2).ext` and so on if that's taken.
-fn free_path(dir: &Path, name: &str) -> PathBuf {
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
-        _ => (name, String::new()),
-    };
+pub(crate) fn free_path(dir: &Path, name: &str) -> PathBuf {
     let mut path = dir.join(name);
     let mut n = 2;
     while path.exists() {
-        path = dir.join(format!("{stem} ({n}){ext}"));
+        path = dir.join(numbered(name, n));
         n += 1;
     }
     path
+}
+
+/// `name (2).ext`
+fn numbered(name: &str, n: u32) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({n}).{ext}"),
+        _ => format!("{name} ({n})"),
+    }
 }
 
 fn write_msg(stream: &mut TcpStream, noise: &mut TransportState, msg: &Msg) -> Res<()> {
@@ -884,8 +897,17 @@ fn write_msg(stream: &mut TcpStream, noise: &mut TransportState, msg: &Msg) -> R
 const PIN_CAPABILITY: &[u8] = b"pin1";
 /// Follows a `Leave` whose pointer crossed the edge. Older peers ignore it, like the above.
 const EDGE_MARK: &[u8] = b"edge";
+/// Follows a `Ping` that carries a `Link`, for the same reason. Nothing to negotiate: a new
+/// message type of its own would end the session with an older peer.
+const LINK_MARK: &[u8] = b"link";
 
 fn encode_msg(msg: &Msg) -> Res<Vec<u8>> {
+    if let Msg::Link(link) = msg {
+        let mut plain = postcard::to_stdvec(&Msg::Ping)?;
+        plain.extend_from_slice(LINK_MARK);
+        plain.extend(postcard::to_stdvec(link)?);
+        return Ok(plain);
+    }
     let mut plain = postcard::to_stdvec(msg)?;
     if matches!(msg, Msg::Hello { .. }) {
         plain.extend_from_slice(PIN_CAPABILITY);
@@ -910,6 +932,10 @@ fn decode_msg(plain: &[u8]) -> Res<Msg> {
     let (mut msg, extra) = postcard::take_from_bytes(plain)?;
     if let Msg::Leave { edge, .. } = &mut msg {
         *edge = extra == EDGE_MARK;
+    } else if matches!(msg, Msg::Ping)
+        && let Some(Ok(link)) = extra.strip_prefix(LINK_MARK).map(postcard::from_bytes)
+    {
+        msg = Msg::Link(link);
     }
     Ok(msg)
 }
@@ -922,8 +948,8 @@ fn read_intro(stream: &mut TcpStream, noise: &mut TransportState) -> Res<(Msg, b
     let frame = read_frame(stream)?;
     let mut buf = vec![0u8; frame.len()];
     let n = noise.read_message(&frame, &mut buf)?;
-    let (msg, extra) = postcard::take_from_bytes(&buf[..n])?;
-    Ok((msg, extra == PIN_CAPABILITY))
+    let (_, extra) = postcard::take_from_bytes::<Msg>(&buf[..n])?;
+    Ok((decode_msg(&buf[..n])?, extra == PIN_CAPABILITY))
 }
 
 fn write_frame(mut stream: &TcpStream, data: &[u8]) -> Res<()> {
@@ -947,7 +973,7 @@ mod tests {
     use super::*;
 
     /// Pair a dialer using `code_a` with a listener using `code_b`.
-    fn pair(code_a: &'static str, code_b: &str) -> (Res<TransportState>, Res<TransportState>, TcpStream, TcpStream) {
+    pub(super) fn pair(code_a: &'static str, code_b: &str) -> (Res<TransportState>, Res<TransportState>, TcpStream, TcpStream) {
         let (mut b, t) = dial(move |s| secure(s, code_a, true));
         let rb = secure(&mut b, code_b, false);
         if rb.is_err() {
@@ -1017,6 +1043,23 @@ mod tests {
     }
 
     #[test]
+    fn older_versions_take_link_messages_for_a_ping() {
+        use crate::proto::{About, Link, Setting};
+        let about = About { version: "1.2.3".into(), update: Some(Default::default()) };
+        for link in [Link::About(about), Link::Settings(vec![(Setting::Paused, true, 7)]), Link::Update, Link::Restart] {
+            let bytes = encode_msg(&Msg::Link(link.clone())).unwrap();
+            assert_eq!(decode_msg(&bytes).unwrap(), Msg::Link(link));
+            // How 0.11.2 and earlier decode it.
+            assert_eq!(postcard::take_from_bytes::<Msg>(&bytes).unwrap().0, Msg::Ping);
+        }
+        // And a message only a later version knows.
+        let mut unknown = postcard::to_stdvec(&Msg::Ping).unwrap();
+        unknown.extend_from_slice(b"link\x7f\x01");
+        assert_eq!(decode_msg(&unknown).unwrap(), Msg::Ping);
+        assert_eq!(decode_msg(&encode_msg(&Msg::Ping).unwrap()).unwrap(), Msg::Ping);
+    }
+
+    #[test]
     fn pinning_is_negotiated_and_returned_over_the_encrypted_connection() {
         use crate::config::InputRequest;
         use crate::core::LocalEvent;
@@ -1055,6 +1098,7 @@ mod tests {
                 cfg.input_request = Some(InputRequest { ticket, send, return_all: false });
                 core.reload(cfg.clone());
                 assert!(core.on_local_input(LocalEvent::Key { hid: 4, down: true }));
+                assert!(matches!(read_msg(&mut peer, &mut noise).unwrap(), Msg::Link(Link::About(_))), "its introduction");
                 assert_eq!(read_msg(&mut peer, &mut noise).unwrap(), Msg::Pin(send));
                 assert_eq!(read_msg(&mut peer, &mut noise).unwrap(), Msg::Key { hid: 4, down: true });
                 write_msg(&mut peer, &mut noise, &Msg::ReturnInputs).unwrap();

@@ -118,6 +118,21 @@ pub fn installed() -> bool {
     plist_path().exists()
 }
 
+/// Run the app that was just replaced: the background service, which starts the menu bar icon,
+/// if it's turned on for this copy, and the panel otherwise.
+#[cfg(target_os = "macos")]
+pub fn restart_updated(exe: &std::path::Path) {
+    use std::os::unix::process::CommandExt;
+    let ours = std::fs::read_to_string(plist_path()).is_ok_and(|p| p.contains(&format!("<string>{}</string>", exe.display())));
+    let panel = crate::ui::close_running();
+    if ours && let Err(e) = run(Command::new("launchctl").args(["kickstart", "-k", &format!("{}/{LABEL}", gui_domain())])) {
+        eprintln!("restart: {e}");
+    }
+    if panel && (!ours || !crate::config::Config::load().show_tray) {
+        let _ = Command::new(exe).arg("settings").process_group(0).spawn();
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn uninstall() -> Result<String, String> {
     let _ = run(Command::new("launchctl").args(["bootout", &format!("{}/{LABEL}", gui_domain())]));
@@ -127,6 +142,8 @@ pub fn uninstall() -> Result<String, String> {
 
 #[cfg(windows)]
 const TASK: &str = "magicinput";
+#[cfg(windows)]
+const SETUP_TASK: &str = "magicinput-update";
 
 #[cfg(windows)]
 fn install_dir() -> Result<std::path::PathBuf, String> {
@@ -162,37 +179,9 @@ pub fn install(keep: Option<u32>) -> Result<String, String> {
         }
     }
 
-    // `whoami` gives the real account (USERDOMAIN can be wrong, e.g. over SSH).
-    let user = run(&mut Command::new("whoami"))?.trim().to_string();
-    // Logon trigger, highest privileges (so admin windows can be controlled too), no time
-    // limit, keeps running on battery, restarts if it ever crashes.
-    let xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Share keyboard and mouse with your other computer</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
-  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>4</Priority>
-    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
-    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
-  </Settings>
-  <Actions Context="Author"><Exec><Command>{}</Command><Arguments>run</Arguments></Exec></Actions>
-</Task>
-"#,
-        target.display()
-    );
-    let xml_path = std::env::temp_dir().join("magicinput-task.xml");
-    let mut bytes = vec![0xFF, 0xFE];
-    bytes.extend(xml.encode_utf16().flat_map(|u| u.to_le_bytes()));
-    std::fs::write(&xml_path, bytes).map_err(|e| e.to_string())?;
-    run(Command::new("schtasks").args(["/create", "/f", "/tn", TASK, "/xml"]).arg(&xml_path))
+    // Starts at sign-in and restarts if it ever crashes.
+    create_task(TASK, "Share keyboard and mouse with your other computer", &target, "run", true)
         .map_err(|e| format!("Could not create the startup task (run as administrator?): {e}"))?;
-    let _ = std::fs::remove_file(&xml_path);
 
     let _ = run(Command::new("netsh").args(["advfirewall", "firewall", "delete", "rule", "name=magicinput"]));
     let fw = run(Command::new("netsh").args([
@@ -206,6 +195,74 @@ pub fn install(keep: Option<u32>) -> Result<String, String> {
         msg += "\nCould not add the firewall rule; allow magicinput when Windows asks.";
     }
     Ok(msg)
+}
+
+/// A scheduled task for this user with the highest privileges (so admin windows can be
+/// controlled, too), no time limit, also on battery. `stays`: start it at sign-in and again if
+/// it crashes; otherwise it only runs when told to.
+#[cfg(windows)]
+fn create_task(name: &str, description: &str, exe: &std::path::Path, args: &str, stays: bool) -> Result<(), String> {
+    // `whoami` gives the real account (USERDOMAIN can be wrong, e.g. over SSH).
+    let user = run(&mut Command::new("whoami"))?.trim().to_string();
+    let (triggers, restart) = if stays {
+        (
+            format!("<LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>"),
+            "<RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>",
+        )
+    } else {
+        Default::default()
+    };
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>{description}</Description></RegistrationInfo>
+  <Triggers>{triggers}</Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+    {restart}
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{}</Command><Arguments>{args}</Arguments></Exec></Actions>
+</Task>
+"#,
+        exe.display()
+    );
+    let xml_path = std::env::temp_dir().join(format!("{name}-task.xml"));
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(xml.encode_utf16().flat_map(|u| u.to_le_bytes()));
+    std::fs::write(&xml_path, bytes).map_err(|e| e.to_string())?;
+    let created = run(Command::new("schtasks").args(["/create", "/f", "/tn", name, "/xml"]).arg(&xml_path));
+    let _ = std::fs::remove_file(&xml_path);
+    created.map(|_| ())
+}
+
+/// Install a downloaded update. Setup stops the service, whose Windows job also holds this
+/// program, so Setup gets a task of its own and can't be ended along with it. There's no
+/// administrator prompt: the service already runs as one.
+#[cfg(windows)]
+pub fn run_setup(setup: &std::path::Path) -> Result<(), String> {
+    let task = create_task(SETUP_TASK, "Update MagicInput", setup, "/S", false)
+        .and_then(|()| run(Command::new("schtasks").args(["/run", "/tn", SETUP_TASK])));
+    if task.is_ok() {
+        // Setup ends this program on its way.
+        std::thread::sleep(std::time::Duration::from_secs(180));
+        return Err("Setup didn't finish".into());
+    }
+    // Not an administrator yet: Windows asks.
+    match run_elevated(setup, "/S")? {
+        0 => Ok(()),
+        code => Err(format!("Setup failed ({code})")),
+    }
+}
+
+#[cfg(windows)]
+pub fn forget_setup() {
+    let _ = run(Command::new("schtasks").args(["/delete", "/f", "/tn", SETUP_TASK]));
 }
 
 /// End the background service (not the settings window) and wait until it has exited.
@@ -314,18 +371,25 @@ fn shortcut(target: &std::path::Path) {
 /// startup task and firewall rule, so this asks via the usual Windows prompt.
 #[cfg(windows)]
 pub fn set_elevated(enable: bool) -> Result<(), String> {
-    use windows_sys::Win32::Foundation::CloseHandle;
     if packaged() {
         return if enable { install_packaged() } else { uninstall() }.map(|_| ());
     }
-    use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
-    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-
-    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("magicinput.exe");
     // Installing from a new download closes the other settings windows, but not this one.
     let args = if enable { format!("install --keep {}", std::process::id()) } else { "uninstall".into() };
-    let (verb, file, args) = (wide("runas"), wide(&exe.display().to_string()), wide(&args));
+    run_elevated(&exe, &args).map(|_| ())
+}
+
+/// Run a program as administrator, wait for it and return its exit code.
+#[cfg(windows)]
+pub fn run_elevated(exe: &std::path::Path, args: &str) -> Result<u32, String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (verb, file, args) = (wide("runas"), wide(&exe.display().to_string()), wide(args));
+    let mut code = 0;
     unsafe {
         let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
         info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -338,9 +402,10 @@ pub fn set_elevated(enable: bool) -> Result<(), String> {
             return Err("Windows didn't allow it".into());
         }
         WaitForSingleObject(info.hProcess, INFINITE);
+        GetExitCodeProcess(info.hProcess, &mut code);
         CloseHandle(info.hProcess);
     }
-    Ok(())
+    Ok(code)
 }
 
 #[cfg(windows)]

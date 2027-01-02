@@ -97,6 +97,7 @@ unsafe extern "C" {
     fn CGPreflightListenEventAccess() -> bool;
     fn CGRequestListenEventAccess() -> bool;
     fn CGRequestPostEventAccess() -> bool;
+    fn CGPreflightScreenCaptureAccess() -> bool;
 
     // Private but long-standing: lets a background app hide the cursor.
     fn _CGSDefaultConnection() -> i32;
@@ -128,6 +129,7 @@ const F_BUTTON_NUMBER: u32 = 3;
 const F_DELTA_X: u32 = 4;
 const F_DELTA_Y: u32 = 5;
 const F_KEYCODE: u32 = 9;
+const F_SOURCE_PID: u32 = 41; // 0 for real devices
 const F_USER_DATA: u32 = 42;
 const F_SCROLL_POINT_Y: u32 = 96;
 const F_SCROLL_POINT_X: u32 = 97;
@@ -273,6 +275,7 @@ extern "C" fn tap_callback(_proxy: Ref, ty: u32, ev: Ref, _refcon: Ref) -> Ref {
             _ => None,
         };
         let swallow = match local {
+            Some(e) if !matches!(e, LocalEvent::Key { .. }) && CGEventGetIntegerValueField(ev, F_SOURCE_PID) != 0 => core.on_program_mouse(e),
             Some(e) => core.on_local_input(e),
             None => core.forwards_input(matches!(ty, KEY_DOWN | KEY_UP | FLAGS_CHANGED | SYSTEM_DEFINED)),
         };
@@ -592,6 +595,35 @@ pub fn idle_ms() -> u64 {
     (unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) } * 1000.0) as u64
 }
 
+/// The drag pasteboard's revision when the button went down, or `NOT_YET`.
+static DRAG_BEFORE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(NOT_YET);
+const NOT_YET: isize = -1;
+
+/// A button went down, which may start a drag. Asking the pasteboard takes too long for the
+/// input thread, and until it has answered an earlier drag could pass for a new one.
+pub fn note_press() {
+    DRAG_BEFORE.store(NOT_YET, Ordering::SeqCst);
+    std::thread::spawn(|| DRAG_BEFORE.store(clipboard::latest_drag().0, Ordering::SeqCst));
+}
+
+/// Whether files are being dragged since the button went down.
+pub fn dragging_files() -> bool {
+    let (revision, files) = clipboard::latest_drag();
+    let before = DRAG_BEFORE.load(Ordering::SeqCst);
+    files && before != NOT_YET && revision != before
+}
+
+/// Whether macOS lets MagicInput record the screen. Never asks.
+pub fn may_record_screen() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+/// A file name the way Windows writes it. The Mac splits é into e and an accent, which some
+/// Windows programs take for another name.
+pub fn composed(name: &str) -> String {
+    objc2_foundation::NSString::from_str(name).precomposedStringWithCanonicalMapping().to_string()
+}
+
 /// Show a file in Finder.
 pub fn reveal(path: &std::path::Path) {
     let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
@@ -643,6 +675,11 @@ mod tests {
         set_modifier(&peer, 0xE5, false);
         assert_eq!(peer.load(Ordering::Relaxed), 0);
         assert_eq!(local.load(Ordering::Relaxed), 0x0010_0008);
+    }
+
+    #[test]
+    fn accents_arrive_in_one_piece() {
+        assert_eq!(composed("Cotizacio\u{301}n.pdf"), "Cotizaci\u{f3}n.pdf");
     }
 
     #[test]

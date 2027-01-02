@@ -19,6 +19,8 @@ pub fn events() -> Vec<LocalEvent> {
     EVENTS.take()
 }
 
+pub fn note_press() {}
+pub fn dragging_files() -> bool { false }
 pub fn cursor_position() -> (f64, f64) { (125.0, 250.0) }
 pub fn pointer_scale() -> f64 { 1.0 }
 pub fn displays() -> Vec<Rect> {

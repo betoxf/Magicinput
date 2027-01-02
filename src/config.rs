@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{self, Placement, Rect};
-use crate::proto::{Inputs, Side};
+use crate::proto::{Inputs, Setting, Side};
 
 /// Where the other computer's screen sits, as arranged in the settings window. It's kept in the
 /// coordinates of the computer it was arranged on (`owner`); the other one mirrors it.
@@ -71,6 +72,14 @@ pub struct InputRequest {
     pub return_all: bool,
 }
 
+/// The panel asks the service to update both computers, or to restart them into the update.
+/// Only a change while the service runs counts, so a saved request never repeats.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct UpdateRequest {
+    pub restart: bool,
+    pub at: u64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -101,8 +110,20 @@ pub struct Config {
     pub show_tray: bool,
     /// List UCU desktops separately in the Mac panel. They never participate in sharing.
     pub show_agent_screens: bool,
-    /// Check GitHub for releases when opening the panel. Manual checks work either way.
+    /// Check GitHub for releases once a day and tell the user. Manual checks work either way.
     pub check_updates: bool,
+    /// Install a new release when MagicInput starts (at sign-in), instead of only telling.
+    pub auto_update: bool,
+    /// The release the user said "Later" to; only a newer one brings the notice back.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub update_later: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_request: Option<UpdateRequest>,
+    /// Connected, but everything stays on its own computer until either one resumes.
+    pub paused: bool,
+    /// When each setting of the pair was last changed (unix ms), so both keep the newest.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shared_at: BTreeMap<Setting, u64>,
     /// Hide the local, dismissible link to other studio apps.
     pub hide_studio_apps: bool,
     /// Send a daily platform count when connected, only in builds with a receiver.
@@ -145,7 +166,12 @@ impl Default for Config {
             clipboard: true,
             show_tray: false,
             show_agent_screens: false,
-            check_updates: false,
+            check_updates: true,
+            auto_update: false,
+            update_later: String::new(),
+            update_request: None,
+            paused: false,
+            shared_at: BTreeMap::new(),
             hide_studio_apps: false,
             share_usage: false,
             keyboard_follows_click: true,
@@ -193,9 +219,50 @@ impl Config {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Err(e) = std::fs::write(&path, toml::to_string_pretty(self).unwrap()) {
+        // In one step: the panel and the service both read and write this file.
+        let new = path.with_extension(format!("{}.tmp", std::process::id()));
+        let saved = std::fs::write(&new, toml::to_string_pretty(self).unwrap()).and_then(|()| std::fs::rename(&new, &path));
+        if let Err(e) = saved {
+            let _ = std::fs::remove_file(&new);
             eprintln!("Could not save {}: {e}", path.display());
         }
+    }
+
+    fn shared(&mut self, setting: Setting) -> &mut bool {
+        match setting {
+            Setting::Paused => &mut self.paused,
+            Setting::Clipboard => &mut self.clipboard,
+            Setting::SwapCtrlCmd => &mut self.swap_ctrl_cmd,
+            Setting::CheckUpdates => &mut self.check_updates,
+            Setting::AutoUpdate => &mut self.auto_update,
+        }
+    }
+
+    /// Change a setting of the pair on this computer.
+    pub fn set_shared(&mut self, setting: Setting, on: bool) {
+        *self.shared(setting) = on;
+        // Newer than the change it replaces, even if the other computer's clock runs ahead.
+        let at = self.shared_at.entry(setting).or_default();
+        *at = now_ms().max(*at + 1);
+    }
+
+    /// The settings of the pair that were ever changed. One that wasn't stays as it is on each.
+    pub fn shared_settings(&self) -> Vec<(Setting, bool, u64)> {
+        let mut c = self.clone();
+        self.shared_at.iter().map(|(&s, &at)| (s, *c.shared(s), at)).collect()
+    }
+
+    /// Take over the other computer's newer changes. Whether there were any.
+    pub fn adopt_shared(&mut self, theirs: &[(Setting, bool, u64)]) -> bool {
+        let mut changed = false;
+        for &(setting, on, at) in theirs {
+            if at > self.shared_at.get(&setting).copied().unwrap_or(0) {
+                self.shared_at.insert(setting, at);
+                *self.shared(setting) = on;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Give this computer its own id if the config was made on another computer (see `machine`).
@@ -242,6 +309,10 @@ pub fn normalize_code(code: &str) -> String {
             c => c,
         })
         .collect()
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 pub fn new_id() -> String {
@@ -312,12 +383,29 @@ mod tests {
     }
 
     #[test]
-    fn automatic_update_checks_are_opt_in() {
+    fn the_newest_change_to_a_shared_setting_wins_on_both_computers() {
+        let (mut mac, mut pc) = (Config::default(), Config { clipboard: false, ..Config::default() });
+        assert!(mac.shared_settings().is_empty());
+        mac.set_shared(Setting::Paused, true);
+        assert!(pc.adopt_shared(&mac.shared_settings()));
+        assert!(pc.paused && !pc.clipboard, "a setting nobody changed stays as it is");
+        assert!(!mac.adopt_shared(&pc.shared_settings()), "nothing to send back");
+        // The PC's clock is an hour ahead; the Mac can still undo what was changed there.
+        pc.shared_at.insert(Setting::Paused, now_ms() + 3_600_000);
+        assert!(mac.adopt_shared(&pc.shared_settings()));
+        mac.set_shared(Setting::Paused, false);
+        assert!(pc.adopt_shared(&mac.shared_settings()) && !pc.paused);
+        let saved: Config = toml::from_str(&toml::to_string_pretty(&pc).unwrap()).unwrap();
+        assert_eq!(saved.shared_settings(), pc.shared_settings());
+    }
+
+    #[test]
+    fn automatic_checks_are_on_by_default_and_installing_is_opt_in() {
         let mut cfg: Config = toml::from_str("show_tray = true").unwrap();
-        assert!(!cfg.check_updates);
-        cfg.check_updates = true;
+        assert!(cfg.check_updates && !cfg.auto_update);
+        cfg.check_updates = false;
         let back: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
-        assert!(back.check_updates);
+        assert!(!back.check_updates, "stays off once turned off");
     }
 
     #[test]

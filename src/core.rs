@@ -20,7 +20,10 @@ use crate::platform;
 #[cfg(test)]
 #[path = "core/test_platform.rs"]
 mod platform;
-use crate::proto::{Button, Inputs, Msg, Os, Side};
+use crate::platform::Clip;
+use crate::proto::{About, Button, Inputs, Link, Msg, Os, Setting, Side};
+use crate::shot;
+use crate::update::{self, Progress};
 
 mod pinning;
 use pinning::Pins;
@@ -36,9 +39,12 @@ const MAX_CLIPBOARD: usize = 60_000;
 const LATE_MS: f64 = 12.0;
 /// Spend at most about one 60 Hz frame smoothing a backlog, including timer overshoot.
 const REPLAY_BUDGET: Duration = Duration::from_millis(16);
-/// Movement (points) of this computer's own mouse, within half a second, that takes control
-/// back while the other computer is driving it (and brings this computer's keyboard back).
+/// How far (points) this computer's own mouse has to get within half a second to take control
+/// back while the other computer is driving it (and bring this computer's keyboard back).
 const TAKE_OVER_MOTION: f64 = 24.0;
+/// The most a single event counts for. Windows measures a move against the pointer, which the
+/// other computer may be moving at that moment, so a tremble can read as a leap.
+const TAKE_OVER_STEP: f64 = 8.0;
 /// Screens sit this far apart (points): the pointer has to travel the gap after touching the
 /// edge. A normal move crosses it within a frame or two; just reaching the edge doesn't.
 const EDGE_GAP: f64 = 40.0;
@@ -46,8 +52,13 @@ const EDGE_GAP: f64 = 40.0;
 const AUTO_GAP: f64 = 120.0;
 /// A pause this long puts the pointer back at the start of the gap, so nudges don't add up.
 const GAP_RESET: Duration = Duration::from_millis(300);
+/// How close (points) dragged files have to get to the edge for the light to come up there.
+pub const DRAG_REACH: f64 = 320.0;
 /// Give the user time to move away from the edge after an emergency return.
 const RECOVERY_PAUSE: Duration = Duration::from_secs(2);
+/// The other computer sends something at least every second. After this long without a word it
+/// isn't answering, and shaking the pointer brings it back.
+const SILENT: Duration = Duration::from_secs(2);
 
 /// The pointer's way through the gap between the two screens.
 #[derive(Default)]
@@ -71,6 +82,41 @@ impl EdgePush {
         outward > 0.0 && self.distance >= gap
     }
 }
+
+/// Where the left button is held, for `WATCHER`.
+enum Held {
+    At(Side, (f64, f64), Rect),
+    Gone,
+}
+
+/// Finds out whether files are being dragged near the edge and tells the panel. Asking the system
+/// takes too long for the input thread.
+static WATCHER: std::sync::LazyLock<Sender<Held>> = std::sync::LazyLock::new(|| {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    std::thread::spawn(move || {
+        let mut files = false;
+        while let Ok(first) = rx.recv() {
+            // Only the latest position matters.
+            match rx.try_iter().last().unwrap_or(first) {
+                Held::At(side, at, display) => {
+                    files = files || platform::dragging_files();
+                    if files {
+                        crate::ui::files_near_edge(side, at, display);
+                    } else {
+                        // Selecting text, or a scroll bar: look again in a moment.
+                        std::thread::sleep(Duration::from_millis(120));
+                    }
+                }
+                Held::Gone => {
+                    if std::mem::take(&mut files) {
+                        crate::ui::files_gone();
+                    }
+                }
+            }
+        }
+    });
+    tx
+});
 
 /// Split a movement into how far it goes out through `side` and how far along it.
 fn across(side: Side, dx: f64, dy: f64) -> (f64, f64) {
@@ -139,6 +185,9 @@ struct State {
     out: Option<Sender<Msg>>,
     peer: Option<Peer>,
     last_peer: Option<crate::status::LastPeer>,
+    /// What the other computer said about itself (0.12 and later), and this one's own update.
+    about: Option<About>,
+    progress: Option<Progress>,
     /// Where the other computer sits, from the arrangement (in this computer's units).
     placement: Option<geom::Placement>,
     /// `layout_time` last applied, and the last one that came from the other computer.
@@ -151,9 +200,12 @@ struct State {
     /// How far into the gap the pointer is, whichever computer's pointer it is.
     push: EdgePush,
     /// Own-mouse movement while being controlled (see `TAKE_OVER_MOTION`).
-    local_motion: f64,
+    local_motion: (f64, f64),
     local_motion_at: Instant,
     local_buttons: HashSet<Button>,
+    /// The left button is held close to the edge, and when we last looked for files there.
+    drag_near: bool,
+    drag_looked: Instant,
     // A press stays with the computer that received it, even when routing changes.
     local_keys: HashSet<u16>,
     pins: Pins,
@@ -214,6 +266,8 @@ pub struct Core {
     clipboard_io: Mutex<()>,
     start: Instant,
     delay: Mutex<Delay>,
+    /// When the other computer last sent anything.
+    heard: Mutex<Instant>,
     replay: Mutex<VecDeque<Msg>>,
     replay_cv: Condvar,
 }
@@ -228,21 +282,26 @@ impl Core {
             clipboard_io: Mutex::new(()),
             start: Instant::now(),
             delay: Mutex::new(Delay { min_cur: i64::MAX, min_prev: i64::MAX, window_start: Instant::now() }),
+            heard: Mutex::new(Instant::now()),
             replay: Mutex::new(VecDeque::new()),
             replay_cv: Condvar::new(),
             st: Mutex::new(State {
                 out: None,
                 peer: None,
                 last_peer: None,
+                about: None,
+                progress: None,
                 placement: None,
                 layout_seen,
                 layout_synced: 0,
                 side: None,
                 active_side: Side::Right,
                 push: EdgePush::default(),
-                local_motion: 0.0,
+                local_motion: (0.0, 0.0),
                 local_motion_at: long_ago,
                 local_buttons: HashSet::new(),
+                drag_near: false,
+                drag_looked: long_ago,
                 local_keys: HashSet::new(),
                 pins: Pins::default(),
                 forwarded_keys: HashSet::new(),
@@ -329,6 +388,21 @@ impl Core {
             if !down && st.local_keys.remove(&hid) {
                 return false;
             }
+            // This computer's screenshot keys take one of the other computer while it's controlled.
+            if forward
+                && down
+                && st.about.is_some()
+                && let Some(shot) = shot::shortcut(hid, &st.forwarded_keys, cfg!(target_os = "macos"))
+            {
+                let held: Vec<u16> = st.forwarded_keys.iter().copied().collect();
+                self.release_forwarded(&mut st);
+                // Their way up is nobody's business anymore.
+                st.pins.released_keys.extend(held);
+                st.pins.released_keys.insert(hid);
+                st.send(Msg::Link(Link::Screenshot(shot)));
+                std::thread::spawn(crate::ui::screenshot_soon);
+                return true;
+            }
             if forward {
                 if down {
                     // Auto-repeat of a key that was already held when forwarding began.
@@ -351,6 +425,7 @@ impl Core {
         }
         if let LocalEvent::Button { button, down: false } = ev {
             if st.local_buttons.remove(&button) {
+                self.let_go(&mut st);
                 return false;
             }
             if st.pins.forwarded_buttons.remove(&button) && !st.pins.sending.pointer {
@@ -361,7 +436,8 @@ impl Core {
             match ev {
                 LocalEvent::Move { dx, dy, .. } => {
                     let s = platform::pointer_scale();
-                    if st.shake.moved(dx / s, Instant::now()) {
+                    // While it answers, this is just how people look for a pointer, play or draw.
+                    if st.shake.moved(dx / s, Instant::now()) && self.heard.lock().unwrap().elapsed() >= SILENT {
                         self.recover(&mut st, "pointer shake");
                         return true;
                     }
@@ -381,6 +457,7 @@ impl Core {
         }
         if let LocalEvent::Button { button, down: true } = ev {
             st.local_buttons.insert(button);
+            platform::note_press();
         }
         if st.pins.active() {
             // Local pointing devices and the pinned pointer share the target cursor.
@@ -396,12 +473,16 @@ impl Core {
                 match ev {
                     LocalEvent::Button { down: true, .. } => self.claim_keyboard(&mut st),
                     LocalEvent::Move { x, y, dx, dy } => {
+                        if st.local_buttons.contains(&Button::Left) {
+                            self.held_at(&mut st, x, y);
+                        }
                         // Using this computer's own mouse again brings its keyboard back too, but
                         // not a palm on the trackpad mid-key.
                         if st.keys_to_peer && st.forwarded_keys.is_empty() && deliberate_motion(&mut st, dx, dy) {
                             self.keyboard_home(&mut st);
                         }
                         if st.peer.is_none()
+                            || self.paused()
                             || !st.local_buttons.is_empty()
                             || Instant::now() < st.recovery_until
                             || st.last_switch.elapsed() < Duration::from_millis(300)
@@ -482,7 +563,7 @@ impl Core {
                     self.release_injected(&mut st);
                     self.mode.store(LOCAL, Ordering::SeqCst);
                     st.last_switch = Instant::now();
-                    st.local_motion = 0.0;
+                    st.local_motion = (0.0, 0.0);
                     st.send(Msg::Leave { ratio, edge: false });
                     // Clicking here (not just moving the mouse) also brings the other computer's
                     // keyboard here.
@@ -499,6 +580,23 @@ impl Core {
                 false
             }
         }
+    }
+
+    /// Mouse input that another program made. It isn't someone wanting this computer back, so
+    /// while the other one is in control it only moves the pointer.
+    pub fn on_program_mouse(&self, ev: LocalEvent) -> bool {
+        if self.mode.load(Ordering::SeqCst) != CONTROLLED {
+            return self.on_local_input(ev);
+        }
+        if let LocalEvent::Move { x, y, .. } = ev {
+            self.st.lock().unwrap().cur = (x, y);
+        }
+        false
+    }
+
+    /// The other computer sent something, even if only a ping.
+    pub fn heard(&self) {
+        *self.heard.lock().unwrap() = Instant::now();
     }
 
     /// A message from the other computer.
@@ -574,7 +672,7 @@ impl Core {
         let mode = self.mode.load(Ordering::SeqCst);
         match msg {
             Msg::Pin(inputs) if st.pins.ticket.is_some() => {
-                if inputs.any() && Instant::now() < st.recovery_until {
+                if inputs.any() && (self.paused() || Instant::now() < st.recovery_until) {
                     st.send(Msg::ReturnInputs);
                 } else {
                     self.receive_inputs(&mut st, inputs);
@@ -590,7 +688,7 @@ impl Core {
                 }
                 // With the screens off, their pointer would be lost here: send it straight back.
                 let asleep = platform::displays_asleep();
-                if asleep || Instant::now() < st.recovery_until {
+                if asleep || self.paused() || Instant::now() < st.recovery_until {
                     if asleep {
                         info!("The displays are asleep: sending the pointer back");
                     }
@@ -609,7 +707,7 @@ impl Core {
                 st.last_switch = Instant::now();
                 st.push = EdgePush::default();
                 st.local_buttons.clear();
-                st.local_motion = 0.0;
+                st.local_motion = (0.0, 0.0);
                 if st.keys_to_peer {
                     self.keyboard_home(&mut st);
                 }
@@ -670,6 +768,9 @@ impl Core {
                     self.sync_clipboard(&mut st, None);
                 } else {
                     st.cur = next;
+                    if st.injected_buttons.contains(&Button::Left) {
+                        self.held_at(&mut st, next.0, next.1);
+                    }
                     let moved = platform::inject_move(next.0, next.1, dx, dy);
                     if blocked_motion(&mut st.blocked_since, moved, Instant::now()) {
                         self.recover(&mut st, "target blocked pointer movement");
@@ -679,8 +780,11 @@ impl Core {
             Msg::Button { button, down } if mode == CONTROLLED || st.pins.receiving.pointer => {
                 if down {
                     st.injected_buttons.insert(button);
+                    platform::note_press();
                 } else if !st.injected_buttons.remove(&button) {
                     return;
+                } else {
+                    self.let_go(&mut st);
                 }
                 platform::inject_button(button, down, st.cur.0, st.cur.1);
             }
@@ -703,10 +807,10 @@ impl Core {
             // MagicInput 0.4 announced its trial status; there's no trial anymore.
             Msg::Access { .. } => {}
             // The other computer was clicked: our keyboard types there now.
-            Msg::Focus if mode == LOCAL && !st.keys_to_peer && Instant::now() >= st.recovery_until => {
+            Msg::Focus if mode == LOCAL && !st.keys_to_peer && !self.paused() && Instant::now() >= st.recovery_until => {
                 self.release_injected(&mut st);
                 st.keyboard_claimed = false;
-                st.local_motion = 0.0;
+                st.local_motion = (0.0, 0.0);
                 st.keys_to_peer = self.cfg.read().unwrap().keyboard_follows_click;
                 if st.keys_to_peer {
                     let name = st.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
@@ -719,7 +823,25 @@ impl Core {
                     save_layout(layout, time);
                 }
             }
-            Msg::Clipboard { text } if !st.pins.active() && Instant::now() >= st.recovery_until => self.sync_clipboard(&mut st, Some(text)),
+            Msg::Link(Link::About(about)) => st.about = Some(about),
+            Msg::Link(Link::Settings(theirs)) => {
+                let mut cfg = self.cfg.read().unwrap().clone();
+                if cfg.adopt_shared(&theirs) {
+                    self.replace_config(&mut st, cfg);
+                    save_shared(&theirs);
+                }
+            }
+            Msg::Link(Link::Carry(_)) => {} // only on a file connection
+            Msg::Link(Link::Screenshot(shot)) => {
+                if !self.paused() {
+                    shot::take(shot);
+                }
+            }
+            Msg::Link(link @ (Link::Update | Link::Restart)) => {
+                info!("The other computer asked for an update");
+                update::spawn(link == Link::Restart);
+            }
+            Msg::Clipboard { text } if !st.pins.active() && !self.paused() && Instant::now() >= st.recovery_until => self.sync_clipboard(&mut st, Some(text)),
             _ => {}
         }
     }
@@ -727,6 +849,7 @@ impl Core {
     pub fn on_connect(&self, peer: Peer, out: Sender<Msg>) {
         // New peer clock: start the delay baseline over.
         *self.delay.lock().unwrap() = Delay { min_cur: i64::MAX, min_prev: i64::MAX, window_start: Instant::now() };
+        self.heard();
         let mut st = self.st.lock().unwrap();
         st.out = Some(out);
         st.side = self.cfg.read().unwrap().peer_side.or(peer.side_hint.map(Side::opposite));
@@ -761,6 +884,53 @@ impl Core {
         st.pins.ticket = peer.can_pin.then(crate::config::new_id);
         st.peer = Some(peer);
         self.update_placement(&mut st);
+        st.about = None;
+        self.introduce(&st);
+        let settings = self.cfg.read().unwrap().shared_settings();
+        if !settings.is_empty() {
+            st.send(Msg::Link(Link::Settings(settings)));
+        }
+    }
+
+    fn introduce(&self, st: &State) {
+        let about = About { version: update::VERSION.into(), update: st.progress.clone() };
+        st.send(Msg::Link(Link::About(about)));
+    }
+
+    /// How far along this computer's update is, for the other one's panel.
+    pub fn set_progress(&self, progress: Option<Progress>) {
+        let mut st = self.st.lock().unwrap();
+        if st.progress != progress {
+            st.progress = progress;
+            self.introduce(&st);
+        }
+    }
+
+    /// Nothing crosses, in either direction, until either computer resumes.
+    pub fn paused(&self) -> bool {
+        self.cfg.read().unwrap().paused
+    }
+
+    fn replace_config(&self, st: &mut State, cfg: Config) {
+        let pause = {
+            let mut current = self.cfg.write().unwrap();
+            if current.clipboard && !cfg.clipboard {
+                st.clipboard_generation += 1;
+                st.last_clipboard = None;
+            }
+            let pause = cfg.paused && !current.paused;
+            if cfg.paused != current.paused {
+                info!("{}", if cfg.paused { "Paused" } else { "Resumed" });
+            }
+            *current = cfg;
+            pause
+        };
+        if pause {
+            // Everything goes home, whoever has it.
+            self.recover(st, "paused");
+            self.release_injected(st);
+            st.keyboard_claimed = false;
+        }
     }
 
     /// Apply settings changed while running (from the settings window).
@@ -777,13 +947,21 @@ impl Core {
         } else if let Some(request) = &cfg.input_request {
             self.input_request(&mut st, request);
         }
-        {
-            let mut current = self.cfg.write().unwrap();
-            if current.clipboard && !cfg.clipboard {
-                st.clipboard_generation += 1;
-                st.last_clipboard = None;
-            }
-            *current = cfg;
+        let (settings, request) = {
+            let old = self.cfg.read().unwrap();
+            let settings = cfg.shared_settings();
+            (
+                (settings != old.shared_settings()).then_some(settings),
+                cfg.update_request.clone().filter(|r| old.update_request.as_ref() != Some(r)),
+            )
+        };
+        self.replace_config(&mut st, cfg);
+        if let Some(settings) = settings {
+            st.send(Msg::Link(Link::Settings(settings)));
+        }
+        if let Some(request) = request {
+            st.send(Msg::Link(if request.restart { Link::Restart } else { Link::Update }));
+            update::spawn(request.restart);
         }
         if !self.cfg.read().unwrap().keyboard_follows_click {
             if st.keys_to_peer {
@@ -835,6 +1013,8 @@ impl Core {
             sending: st.pins.sending,
             receiving: st.pins.receiving,
             license,
+            paused: self.paused(),
+            about: st.about.clone(),
             screens: platform::logical_displays(),
             peer_screens: st.peer.as_ref().map(|p| p.screens.clone()).unwrap_or_default(),
             ..Default::default()
@@ -853,6 +1033,7 @@ impl Core {
             let held = std::mem::take(&mut st.forwarded_keys);
             st.pins.released_keys.extend(held);
         }
+        st.about = None;
         st.pins.ticket = None;
         st.pins.sending = Inputs::default();
         st.pins.receiving = Inputs::default();
@@ -941,7 +1122,7 @@ impl Core {
     /// Not when this computer has a keyboard of its own: then a click here means working here
     /// with that keyboard, and the other computer's keyboard stays where it is.
     fn claim_keyboard(&self, st: &mut State) {
-        if st.peer.is_none() || !self.cfg.read().unwrap().keyboard_follows_click {
+        if st.peer.is_none() || self.paused() || !self.cfg.read().unwrap().keyboard_follows_click {
             return;
         }
         if st.keys_to_peer {
@@ -1023,23 +1204,28 @@ impl Core {
         st.clipboard_generation += 1;
         let generation = st.clipboard_generation;
         let core = platform::core();
-        std::thread::spawn(move || core.transfer_clipboard(generation, incoming, platform::clipboard::read, platform::clipboard::write));
+        std::thread::spawn(move || core.transfer_clipboard(generation, incoming.map(Clip::Text), platform::clipboard::read, platform::clipboard::write));
     }
 
     fn transfer_clipboard(
         &self,
         generation: u64,
-        incoming: Option<String>,
-        mut read: impl FnMut(Option<u64>) -> Option<(u64, String)>,
-        write: impl FnOnce(&str, &dyn Fn() -> bool) -> Option<u64>,
+        incoming: Option<Clip>,
+        mut read: impl FnMut(Option<u64>) -> Option<(u64, Clip)>,
+        write: impl FnOnce(&Clip, &dyn Fn() -> bool) -> Option<u64>,
     ) {
         let current = || self.st.lock().unwrap().clipboard_generation == generation;
-        if let Some(text) = incoming {
+        let fits = |clip: &Clip| !match clip {
+            Clip::Text(t) => t.is_empty() || t.len() > MAX_CLIPBOARD,
+            Clip::Picture(png) => png.is_empty(), // too big
+            Clip::Files(paths) => paths.is_empty(),
+        };
+        if let Some(clip) = incoming {
             let _io = self.clipboard_io.lock().unwrap();
-            if !current() || text.is_empty() || text.len() > MAX_CLIPBOARD {
+            if !current() || !fits(&clip) {
                 return;
             }
-            let Some(revision) = write(&text, &current) else {
+            let Some(revision) = write(&clip, &current) else {
                 log::debug!("Clipboard write skipped or unavailable");
                 return;
             };
@@ -1060,13 +1246,84 @@ impl Core {
                 drop(st);
                 read(last)
             };
-            let Some((revision, text)) = read_after_copy(sample, current, std::thread::sleep, cfg!(windows)) else { return };
+            let Some((revision, clip)) = read_after_copy(sample, current, std::thread::sleep, cfg!(windows)) else { return };
             let mut st = self.st.lock().unwrap();
-            if st.clipboard_generation != generation || text.is_empty() || text.len() > MAX_CLIPBOARD {
+            if st.clipboard_generation != generation {
                 return;
             }
-            st.send(Msg::Clipboard { text });
+            // Also if it stays here: no need to look at it again with every crossing.
             st.last_clipboard = Some(revision);
+            if !fits(&clip) {
+                return;
+            }
+            match clip {
+                Clip::Text(text) => st.send(Msg::Clipboard { text }),
+                // Too big for the connection that carries the pointer. An older version
+                // wouldn't know what to do with them.
+                clip if st.about.is_some() => {
+                    drop(st);
+                    match crate::net::running().map(|net| net.send_copied(clip)) {
+                        Some(Ok(true)) => info!("The copied picture or files came along"),
+                        Some(Err(e)) => info!("The copied picture or files stay here: {e}"),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn shares_clipboard(&self) -> bool {
+        self.cfg.read().unwrap().clipboard
+    }
+
+    /// A copied picture or copied files have arrived. `before`: the clipboard's revision when
+    /// they set out, so something copied here since then isn't lost.
+    pub fn clip_arrived(&self, clip: &Clip, before: Option<u64>) {
+        let _io = self.clipboard_io.lock().unwrap();
+        let wanted = || self.shares_clipboard() && !self.paused() && platform::clipboard::revision() == before;
+        if let Some(revision) = platform::clipboard::write(clip, &wanted) {
+            self.st.lock().unwrap().last_clipboard = Some(revision);
+        }
+    }
+
+    /// The side of this computer's screens where the other one is.
+    pub fn peer_side(&self) -> Option<Side> {
+        let st = self.st.lock().unwrap();
+        st.placement.map(|p| p.side).or(st.side)
+    }
+
+    /// The left button is held down and the pointer is here. Close to the edge that leads to the
+    /// other computer, someone dragging files is shown where to let go of them.
+    fn held_at(&self, st: &mut State, x: f64, y: f64) {
+        if st.peer.is_none() || self.paused() {
+            return;
+        }
+        self.refresh_displays(st);
+        let k = platform::pointer_scale();
+        let sides: &[Side] = match st.placement.map(|p| p.side).or(st.side) {
+            Some(side) => &[side],
+            None => &[Side::Left, Side::Right],
+        };
+        let touches = |s: Side| st.placement.is_none_or(|p| p.contains(geom::along(x, y, s)));
+        let reach = if st.drag_near { DRAG_REACH * 1.25 } else { DRAG_REACH };
+        let near = sides.iter().find_map(|&s| Some((s, geom::near_edge(&st.displays, x, y, s, reach * k)?)).filter(|_| touches(s)));
+        match near {
+            // The drag itself starts a few points after the press, so look again now and then.
+            Some((side, display)) if st.drag_looked.elapsed() > Duration::from_millis(14) => {
+                st.drag_near = true;
+                st.drag_looked = Instant::now();
+                let _ = WATCHER.send(Held::At(side, (x, y), display));
+            }
+            None if st.drag_near => self.let_go(st),
+            _ => {}
+        }
+    }
+
+    /// The button is up again, or the pointer is away from the edge.
+    fn let_go(&self, st: &mut State) {
+        if std::mem::take(&mut st.drag_near) {
+            let _ = WATCHER.send(Held::Gone);
         }
     }
 }
@@ -1103,6 +1360,17 @@ fn save_layout(layout: Option<crate::config::Layout>, time: u64) {
     c.save();
 }
 
+/// Keep the other computer's newer settings, too.
+fn save_shared(theirs: &[(Setting, bool, u64)]) {
+    if cfg!(test) {
+        return; // never the real settings
+    }
+    let mut c = Config::load();
+    if c.adopt_shared(theirs) {
+        c.save();
+    }
+}
+
 /// A key from the other computer, as this one types it: Ctrl and Cmd/Win swap between a Mac and
 /// a PC (if turned on), so each side's shortcuts do the native thing. Two Macs (or two PCs)
 /// already share the same shortcuts, so their keys pass through unchanged.
@@ -1131,14 +1399,17 @@ fn blocked_motion(since: &mut Option<Instant>, moved: bool, now: Instant) -> boo
 }
 
 /// This computer's own mouse moved on purpose (`TAKE_OVER_MOTION` within half a second), not
-/// just a twitch.
+/// just a twitch. What counts is how far it got: a trembling sensor goes nowhere.
 fn deliberate_motion(st: &mut State, dx: f64, dy: f64) -> bool {
     if st.local_motion_at.elapsed() > Duration::from_millis(500) {
-        st.local_motion = 0.0;
+        st.local_motion = (0.0, 0.0);
+        st.local_motion_at = Instant::now();
     }
-    st.local_motion += dx.abs() + dy.abs();
-    st.local_motion_at = Instant::now();
-    st.local_motion > TAKE_OVER_MOTION
+    let k = platform::pointer_scale();
+    let step = |d: f64| (d / k).clamp(-TAKE_OVER_STEP, TAKE_OVER_STEP);
+    st.local_motion.0 += step(dx);
+    st.local_motion.1 += step(dy);
+    st.local_motion.0.hypot(st.local_motion.1) > TAKE_OVER_MOTION
 }
 
 #[cfg(test)]
@@ -1149,7 +1420,158 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let core = Core::new(Config { has_keyboard, ..Config::default() });
         core.on_connect(Peer { can_pin: true, name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Link(Link::About(_)))), "it introduces itself");
         (core, rx)
+    }
+
+    /// Change a shared setting the way the panel does.
+    fn set(core: &Core, setting: Setting, on: bool) {
+        let mut cfg = core.cfg.read().unwrap().clone();
+        cfg.set_shared(setting, on);
+        core.reload(cfg);
+    }
+
+    fn pass_on(rx: &crossbeam_channel::Receiver<Msg>, target: &Core) -> usize {
+        rx.try_iter().map(|msg| target.on_remote(msg)).count()
+    }
+
+    #[test]
+    fn either_computer_pauses_and_resumes_both() {
+        let (mac, from_mac) = connected(true);
+        let (pc, from_pc) = connected(true);
+        for core in [&mac, &pc] {
+            core.cfg.write().unwrap().clipboard = false;
+        }
+        mac.mode.store(REMOTE, Ordering::SeqCst);
+        pc.on_remote(Msg::Enter { ratio: 0.5, side: Side::Right });
+        pc.on_remote(Msg::Key { hid: 4, down: true });
+        platform::events();
+
+        // Paused on the PC while the Mac works on it: everything goes home, nothing stays held.
+        set(&pc, Setting::Paused, true);
+        assert_eq!(platform::events(), [LocalEvent::Key { hid: 4, down: false }]);
+        pass_on(&from_pc, &mac);
+        assert!(mac.paused() && mac.status().paused);
+        assert!(!mac.is_remote() && !pc.is_remote());
+        assert_eq!(pass_on(&from_mac, &pc), 0, "the Mac has nothing to answer");
+
+        // Nothing crosses, whoever tries, even long after the emergency pause.
+        for core in [&mac, &pc] {
+            let mut st = core.st.lock().unwrap();
+            st.recovery_until -= RECOVERY_PAUSE;
+            st.last_switch -= Duration::from_secs(1);
+        }
+        nearly_across(&mac);
+        let out = LocalEvent::Move { x: 799.0, y: 300.0, dx: 200.0, dy: 0.0 };
+        assert!(!mac.on_local_input(out));
+        mac.on_local_input(LocalEvent::Button { button: Button::Left, down: true });
+        mac.on_local_input(LocalEvent::Button { button: Button::Left, down: false });
+        assert!(from_mac.is_empty());
+        // An older version doesn't know about pausing, but is sent back.
+        pc.on_remote(Msg::Enter { ratio: 0.5, side: Side::Right });
+        assert!(matches!(from_pc.try_recv(), Ok(Msg::Leave { .. })));
+        assert_eq!(pc.mode.load(Ordering::SeqCst), LOCAL);
+        pc.on_remote(Msg::Focus);
+        assert!(!pc.on_local_input(LocalEvent::Key { hid: 5, down: true }));
+
+        // Resumed on the other one.
+        set(&mac, Setting::Paused, false);
+        assert_eq!(pass_on(&from_mac, &pc), 1);
+        assert!(!pc.paused());
+        nearly_across(&mac);
+        assert!(mac.on_local_input(out));
+    }
+
+    #[test]
+    fn only_a_hand_on_this_computers_mouse_takes_control_back() {
+        let (core, rx) = connected(true);
+        core.cfg.write().unwrap().clipboard = false;
+        core.on_remote(Msg::Enter { ratio: 0.5, side: Side::Right });
+        let moved = |dx: f64| core.on_local_input(LocalEvent::Move { x: 400.0, y: 300.0, dx, dy: 0.0 });
+        for i in 0..400 {
+            moved(if i % 2 == 0 { 1.0 } else { -1.0 });
+        }
+        assert!(core.status().controlled, "a sensor that trembles");
+        // Windows measures it against a pointer that the other computer is moving, too.
+        core.st.lock().unwrap().local_motion_at -= Duration::from_secs(1);
+        moved(300.0);
+        assert!(core.status().controlled, "one odd reading");
+        for down in [true, false] {
+            assert!(!core.on_program_mouse(LocalEvent::Button { button: Button::Left, down }));
+        }
+        for _ in 0..50 {
+            assert!(!core.on_program_mouse(LocalEvent::Move { x: 90.0, y: 80.0, dx: 20.0, dy: 0.0 }));
+        }
+        assert!(core.status().controlled, "another program");
+        assert_eq!(core.st.lock().unwrap().cur, (90.0, 80.0));
+        core.st.lock().unwrap().local_motion_at -= Duration::from_secs(1);
+        for _ in 0..10 {
+            moved(5.0);
+        }
+        assert!(!core.status().controlled);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Leave { .. })));
+    }
+
+    #[test]
+    fn screenshot_keys_take_one_of_the_controlled_computer() {
+        if !cfg!(target_os = "macos") {
+            return; // the same with other keys
+        }
+        let (core, rx) = forwarding();
+        let key = |hid, down| core.on_local_input(LocalEvent::Key { hid, down });
+        // An older version gets the keys, as before.
+        for (hid, down) in [(0xE3, true), (0xE1, true), (0x21, true), (0x21, false), (0xE1, false), (0xE3, false)] {
+            assert!(key(hid, down));
+        }
+        assert!(rx.try_iter().all(|m| matches!(m, Msg::Key { .. })));
+
+        core.on_remote(Msg::Link(Link::About(About { version: "9.9.9".into(), update: None })));
+        for hid in [0xE3, 0xE1, 0x21] {
+            assert!(key(hid, true));
+        }
+        let sent: Vec<Msg> = rx.try_iter().collect();
+        assert_eq!(sent.last(), Some(&Msg::Link(Link::Screenshot(shot::Shot::Area))));
+        let held = |hid| sent.iter().filter(|m| matches!(m, Msg::Key { hid: h, down: true } if *h == hid)).count()
+            - sent.iter().filter(|m| matches!(m, Msg::Key { hid: h, down: false } if *h == hid)).count();
+        assert_eq!((held(0xE3), held(0xE1), held(0x21)), (0, 0, 0), "nothing stays held there");
+        for (hid, down) in [(0x21, true), (0x21, false), (0xE1, false), (0xE3, false)] {
+            assert!(key(hid, down), "and nothing of it ends up here");
+        }
+        assert!(rx.is_empty());
+        assert!(key(4, true));
+        assert_eq!(rx.try_recv(), Ok(Msg::Key { hid: 4, down: true }));
+    }
+
+    #[test]
+    fn a_setting_changed_while_apart_arrives_with_the_next_connection() {
+        let (mac, _) = connected(true);
+        let (pc, from_pc) = connected(true);
+        mac.on_disconnect();
+        set(&mac, Setting::Clipboard, false);
+        let (tx, from_mac) = crossbeam_channel::unbounded();
+        mac.on_connect(Peer { can_pin: true, name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        pass_on(&from_mac, &pc);
+        assert!(!pc.cfg.read().unwrap().clipboard);
+        assert!(!pc.paused() && from_pc.is_empty());
+        assert_eq!(pc.status().about.map(|a| a.version).as_deref(), Some(update::VERSION));
+    }
+
+    #[test]
+    fn a_request_to_update_reaches_the_other_computer_once() {
+        let (core, rx) = connected(true);
+        let mut cfg = core.cfg.read().unwrap().clone();
+        for restart in [false, true] {
+            cfg.update_request = Some(crate::config::UpdateRequest { restart, at: 1 });
+            core.reload(cfg.clone());
+            core.reload(cfg.clone());
+            let sent: Vec<Msg> = rx.try_iter().collect();
+            assert_eq!(sent, [Msg::Link(if restart { Link::Restart } else { Link::Update })]);
+        }
+        let ready = Some(Progress { step: update::Step::Ready, version: "9.9.9".into(), ..Default::default() });
+        core.set_progress(ready.clone());
+        core.set_progress(ready.clone());
+        let about = About { version: update::VERSION.into(), update: ready };
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Msg::Link(Link::About(about))]);
     }
 
     // Simulate a peer that keeps its connection open but never hands back.
@@ -1242,17 +1664,32 @@ mod tests {
         assert!(!core.on_local_input(LocalEvent::Button { button: Button::Left, down: true }));
     }
 
+    /// Five strokes side to side; whether the pointer is still on the other computer after them.
+    fn shake(core: &Core) -> bool {
+        for step in [1.0, -1.0, 1.0, -1.0, 1.0] {
+            let dx = step * 130.0 * platform::pointer_scale();
+            core.on_local_input(LocalEvent::Move { x: 0.0, y: 0.0, dx, dy: 0.0 });
+        }
+        core.is_remote()
+    }
+
+    #[test]
+    fn a_shake_only_returns_when_the_other_computer_stopped_answering() {
+        let (core, rx) = forwarding();
+        assert!(shake(&core), "looking for the pointer, or a game");
+        assert!(rx.try_iter().all(|m| matches!(m, Msg::Move { .. })), "the movement goes through");
+        *core.heard.lock().unwrap() -= SILENT;
+        assert!(!shake(&core));
+        assert!(matches!(rx.try_iter().last(), Some(Msg::Leave { .. })));
+    }
+
     #[test]
     fn shake_returns_mid_drag_without_waiting_for_windows_or_clipboard_io() {
         let (core, rx) = forwarding();
         let _busy = core.clipboard_io.lock().unwrap();
+        *core.heard.lock().unwrap() -= SILENT;
         core.on_local_input(LocalEvent::Button { button: Button::Left, down: true });
-        for step in [1.0, -1.0, 1.0, -1.0, 1.0] {
-            assert!(core.is_remote());
-            let dx = step * 130.0 * platform::pointer_scale();
-            assert!(core.on_local_input(LocalEvent::Move { x: 0.0, y: 0.0, dx, dy: 0.0 }));
-        }
-        assert!(!core.is_remote());
+        assert!(!shake(&core));
         assert!(matches!(rx.try_iter().last(), Some(Msg::Leave { .. })));
         // A delayed crossing must not immediately take over again.
         core.on_remote(Msg::Enter { ratio: 0.5, side: Side::Right });
@@ -1308,18 +1745,18 @@ mod tests {
     fn clipboard_skips_remote_offers_and_resends_a_new_copy_of_identical_text() {
         let (core, rx) = connected(true);
         let generation = core.st.lock().unwrap().clipboard_generation;
-        let incoming = Some("PC".to_string());
+        let incoming = Some(Clip::Text("PC".into()));
         core.transfer_clipboard(generation, incoming.clone(), |_| unreachable!(), |_, _| None);
         assert!(core.st.lock().unwrap().last_clipboard.is_none());
         assert!(rx.try_recv().is_err());
 
         core.transfer_clipboard(generation, incoming, |_| unreachable!(), |text, current| {
-            assert!(current() && text == "PC");
+            assert!(current() && *text == Clip::Text("PC".into()));
             Some(40)
         });
         for revision in [40, 41, 42] {
             core.transfer_clipboard(generation, None, |last| {
-                (last != Some(revision)).then(|| (revision, "PC".into()))
+                (last != Some(revision)).then(|| (revision, Clip::Text("PC".into())))
             }, |_, _| unreachable!());
         }
         // The received copy is never echoed. Both explicit copies are delivered.
@@ -1349,10 +1786,10 @@ mod tests {
         core.mode.store(CONTROLLED, Ordering::SeqCst);
         core.transfer_clipboard(generation, None, |_| {
             core.on_remote(Msg::Leave { ratio: 0.5, edge: false });
-            Some((12, "late".into()))
+            Some((12, Clip::Text("late".into())))
         }, |_, _| unreachable!());
         assert!(rx.try_recv().is_err());
-        core.transfer_clipboard(generation, Some("stale".into()), |_| unreachable!(), |_, _| unreachable!());
+        core.transfer_clipboard(generation, Some(Clip::Text("stale".into())), |_| unreachable!(), |_, _| unreachable!());
 
         let before_disable = core.st.lock().unwrap().clipboard_generation;
         let mut cfg = core.cfg.read().unwrap().clone();
@@ -1361,7 +1798,7 @@ mod tests {
         core.transfer_clipboard(before_disable, None, |_| unreachable!(), |_, _| unreachable!());
         let before_disconnect = core.st.lock().unwrap().clipboard_generation;
         core.on_disconnect();
-        core.transfer_clipboard(before_disconnect, Some("late".into()), |_| unreachable!(), |_, _| unreachable!());
+        core.transfer_clipboard(before_disconnect, Some(Clip::Text("late".into())), |_| unreachable!(), |_, _| unreachable!());
     }
 
     #[test]
@@ -1397,6 +1834,7 @@ mod tests {
         assert_eq!(old.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
         let (tx, fresh) = crossbeam_channel::unbounded();
         core.on_connect(Peer { can_pin: true, name: "PC".into(), os: Os::Windows, side_hint: None, screens: vec![], layout: None, layout_time: 0 }, tx);
+        assert!(matches!(fresh.try_recv(), Ok(Msg::Link(_))), "its introduction");
         assert!(fresh.is_empty());
     }
 
@@ -1464,12 +1902,16 @@ mod tests {
         for down in [true, true, false, true] {
             assert!(!mac.0.on_local_input(key(down)), "types here");
         }
-        assert!(!mac.0.on_local_input(own_mouse(300.0)));
+        for _ in 0..5 {
+            assert!(!mac.0.on_local_input(own_mouse(300.0)));
+        }
         assert!(mac.1.is_empty() && mac.0.status().controlled, "a palm on the trackpad while holding a key");
         assert!(!mac.0.on_local_input(key(false)));
 
         // Using this computer's own mouse still takes control back, and its keyboard stays.
-        assert!(!mac.0.on_local_input(own_mouse(400.0)));
+        for i in 1..5 {
+            assert!(!mac.0.on_local_input(own_mouse(300.0 + 100.0 * f64::from(i))));
+        }
         relay(&mac, &pc);
         assert!(!pc.0.status().controlling && !mac.0.status().controlled);
         relay(&pc, &mac);

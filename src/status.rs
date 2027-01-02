@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::proto::Inputs;
+use crate::proto::{About, Inputs};
 
 /// Display details for the panel while reconnecting. Never a live input destination.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -37,6 +37,11 @@ pub struct Status {
     pub license: Option<String>,
     /// The service is running but waiting for macOS permissions.
     pub waiting_for_permission: bool,
+    pub paused: bool,
+    /// What the other computer says about itself. Older versions say nothing.
+    pub about: Option<About>,
+    /// Where it takes files, as `address:port`.
+    pub peer_address: Option<String>,
     /// Screens of this computer and of the other one, in logical units.
     pub screens: Vec<crate::geom::Rect>,
     pub peer_screens: Vec<crate::geom::Rect>,
@@ -66,7 +71,9 @@ pub fn publish_loop(core: &crate::core::Core) {
         if core.is_remote() && let Some(reason) = crate::platform::recovery_request() {
             core.emergency_home(reason);
         }
+        core.set_progress(crate::update::progress());
         let mut s = core.status();
+        s.peer_address = crate::net::running().and_then(|n| n.peer_address()).map(|a| a.to_string());
         s.updated = last.updated;
         let t = now();
         if s != last || t.saturating_sub(written) >= 10 {
@@ -141,6 +148,8 @@ pub fn report(cfg: &mut Config, json: bool) {
         "In System Settings → Privacy & Security, turn on MagicInput under both Accessibility and Input Monitoring. It starts by itself once both are on.".to_string()
     } else if service == "not_running" {
         format!("Start it again: {cmd} install")
+    } else if st.as_ref().is_some_and(|s| s.paused) {
+        "Sharing is paused. Open MagicInput on either computer and click the play button to resume.".into()
     } else if let Some(s) = &st && (s.sending.any() || s.receiving.any()) {
         "Inputs are pinned. Open Inputs to change them, or press Control+Option+Esc on Mac or Ctrl+Alt+Esc on Windows to return all inputs.".into()
     } else if let Some(peer) = &connected {
@@ -171,6 +180,7 @@ pub fn report(cfg: &mut Config, json: bool) {
             "installed": installed,
             "service": service,
             "pairing_code": cfg.code,
+            "paused": st.as_ref().is_some_and(|s| s.paused),
             "business_license": crate::license::verify(&cfg.license).map(|l| l.plan),
             "connected_to": connected,
             "sending": st.as_ref().map(|s| s.sending).unwrap_or_default(),

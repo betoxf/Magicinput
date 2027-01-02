@@ -1,0 +1,80 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>MagicInput</title>
+<style>
+  /* The panel's monochrome glass (ui.html), for one short message next to the icon. */
+  :root { --text: #0d0d0f; --muted: rgba(13,13,15,.6); --button: rgba(0,0,0,.08); --hover: rgba(0,0,0,.13);
+    --accent: #0d0d0f; --on-accent: #fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --text: #f5f5f7; --muted: rgba(245,245,247,.65); --button: rgba(255,255,255,.12); --hover: rgba(255,255,255,.19);
+      --accent: #f5f5f7; --on-accent: #0d0d0f; }
+  }
+  [data-os=windows] { background: rgba(238,240,245,.94); box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
+  @media (prefers-color-scheme: dark) { [data-os=windows] { background: rgba(28,28,32,.94); box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: transparent; color: var(--text); overflow: hidden; cursor: default;
+    font: 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    -webkit-user-select: none; user-select: none; -webkit-font-smoothing: antialiased; }
+  #notice { display: grid; grid-template-columns: 34px 1fr; gap: 0 11px; padding: 13px 14px; align-items: center; }
+  svg { width: 34px; height: 34px; filter: drop-shadow(0 2px 6px rgba(0,0,0,.18)); }
+  #title { font-size: 13px; font-weight: 620; letter-spacing: -.01em; }
+  #detail { color: var(--muted); }
+  #actions { grid-column: 2; display: flex; gap: 7px; margin-top: 10px; }
+  button { font: inherit; font-weight: 550; color: var(--text); border: 0; }
+  #actions button { flex: 1; padding: 5px 0; border-radius: 8px; background: var(--button); }
+  #actions button:hover { background: var(--hover); }
+  #actions #update { background: var(--accent); color: var(--on-accent); }
+  #actions #update:hover { opacity: .85; }
+  #page { padding: 0; background: none; color: inherit; text-decoration: underline; }
+  #progress { grid-column: 2; height: 3px; margin-top: 10px; border-radius: 2px; background: var(--button); overflow: hidden; }
+  #progress::before { content: ""; display: block; width: 35%; height: 100%; border-radius: 2px; background: var(--accent); animation: slide 1.3s ease-in-out infinite; }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+  @media (prefers-reduced-motion: reduce) { #progress::before { width: 100%; opacity: .4; animation: none; } }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="notice">
+  <svg viewBox="96 96 832 832" aria-hidden="true"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E6E6E9"/></linearGradient></defs><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)" stroke="rgba(0,0,0,.08)" stroke-width="6"/><path d="M341 306 H529 A86 86 0 0 1 615 392 V580 A86 86 0 0 1 529 666 H341 A86 86 0 0 1 255 580 V392 A86 86 0 0 1 341 306 Z M495 358 H683 A86 86 0 0 1 769 444 V632 A86 86 0 0 1 683 718 H495 A86 86 0 0 1 409 632 V444 A86 86 0 0 1 495 358 Z" fill="#111114" fill-rule="evenodd"/></svg>
+  <div role="status"><div id="title"></div><div id="detail"><span id="text"></span> <button id="page" hidden>release page</button></div></div>
+  <div id="progress" hidden></div>
+  <div id="actions"><button id="later">Later</button><button id="update"></button></div>
+</div>
+<script>
+  const send = (t, v) => window.ipc.postMessage(JSON.stringify({ t, v }));
+  const $ = id => document.getElementById(id);
+  $('later').onclick = () => send('notice_later');
+  $('page').onclick = () => send('release_page');
+  window.render = s => {
+    document.documentElement.dataset.os = s.os;
+    const { state, version } = s.update;
+    const both = s.peer ? ' both' : '', here = s.os === 'mac' ? 'this Mac' : 'this PC';
+    const [title, text] = {
+      available: ['MagicInput ' + version + ' is available',
+        (s.peer ? 'For ' + here + ' and ' + s.peer + '.' : 'You have ' + s.version + '.') + (s.auto_update ? ' It installs on your next restart.' : '')],
+      downloading: ['Downloading ' + version + '…', 'You can keep working.'],
+      ready: ['MagicInput ' + version + ' is ready', s.peer ? 'Restart it on both computers to finish.' : 'Restart it to finish.'],
+      restarting: ['Restarting MagicInput…', s.peer ? 'Your computers reconnect by themselves.' : 'It’s back in a moment.'],
+      update_failed: ['Couldn’t install the update', 'Try again, or use the'],
+      updated: ['MagicInput updated', 'You now have ' + s.version + '.'],
+    }[state];
+    const busy = state === 'downloading' || state === 'restarting';
+    $('title').textContent = title;
+    $('text').textContent = text;
+    $('page').hidden = state !== 'update_failed';
+    $('progress').hidden = !busy;
+    $('actions').hidden = busy || state === 'updated';
+    $('update').textContent = state === 'available' ? 'Update' + both : state === 'ready' ? 'Restart' + both : 'Try again';
+    $('update').onclick = () => send(state === 'ready' ? 'restart' : 'update');
+    fit();
+  };
+  // The window is sized to this, then shown.
+  let height = 0;
+  const fit = () => { if ($('notice').offsetHeight !== height) send('notice_ready', height = $('notice').offsetHeight); };
+  addEventListener('resize', fit);
+  render(/*STATE*/);
+</script>
+</body>
+</html>
